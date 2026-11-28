@@ -66,6 +66,16 @@ powershell -ExecutionPolicy Bypass -File scripts/setup-libs.ps1 -ModsDir "D:\pcl
 
 `libs/` 被 `.gitignore` 忽略：前置模组的 jar 不随仓库分发，请自行从 mods 目录放入。
 
+> 如果 `gradlew` 卡在 “Downloading gradle-9.2.1-bin.zip”（网络受限时常见），本机装了 Gradle 9.x 的话直接 `gradle build` 即可，两者等价。
+
+算法自检（零依赖，不拉 JUnit）：
+
+```powershell
+javac -encoding UTF-8 -d tools/out tools/TempoCheck.java src/main/java/com/ytbetafish/catjamnetmusic/client/TempoEstimator.java
+java -cp tools/out TempoCheck
+```
+
+
 ## 已知限制
 
 - **女仆音乐背包 / 精妙背包的音乐播放**没有支持：它们的声音实例挂在实体或物品上，不是方块声源，cat_jam 的「方块音乐源」接不进去。
