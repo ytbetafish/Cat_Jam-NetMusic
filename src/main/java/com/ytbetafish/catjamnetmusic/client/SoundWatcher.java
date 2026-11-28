@@ -59,7 +59,9 @@ public final class SoundWatcher {
             AudioFormat format = stream.getFormat();
             float sampleRate = format == null ? 44100.0f : format.getSampleRate();
             int channels = format == null ? 1 : format.getChannels();
-            estimator = new TempoEstimator(sampleRate, channels);
+            // 只要开着自动识别，就让估计器持续追踪节拍变化：大喇叭的广播、连播歌单
+            // 都会换 BPM，猫得跟着变速。
+            estimator = new TempoEstimator(sampleRate, channels, Config.trackLiveTempo());
             tracked.estimator = estimator;
         }
         return new TapAudioStream(stream, estimator);

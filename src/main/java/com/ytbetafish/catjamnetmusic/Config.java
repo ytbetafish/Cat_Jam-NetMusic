@@ -12,6 +12,7 @@ public final class Config {
     private static final ModConfigSpec.BooleanValue ENABLE_BIG_MEGAPHONE;
     private static final ModConfigSpec.BooleanValue ENABLE_ENTITY_SOURCES;
     private static final ModConfigSpec.BooleanValue AUTO_BPM;
+    private static final ModConfigSpec.BooleanValue TRACK_LIVE_TEMPO;
     private static final ModConfigSpec.IntValue FALLBACK_BPM;
     private static final ModConfigSpec.ConfigValue<String> NOD_PATTERN;
 
@@ -36,6 +37,11 @@ public final class Config {
                 .comment("Analyse the decoded audio and lock onto the real tempo.",
                         "Disable this if you only want a constant, predictable bob.")
                 .define("auto_bpm", true);
+        TRACK_LIVE_TEMPO = builder
+                .comment("Keep re-checking the tempo after it locks, so a Big Megaphone broadcast",
+                        "or a non-stop playlist that changes BPM will make the cats speed up / slow down.",
+                        "Costs a tiny bit of CPU every second; disable for fixed-tempo songs.")
+                .define("track_live_tempo", true);
         FALLBACK_BPM = builder
                 .comment("Tempo used before auto-detection locks, or when auto_bpm is off.")
                 .defineInRange("fallback_bpm", 100, 30, 300);
@@ -65,6 +71,11 @@ public final class Config {
 
     public static boolean autoBpm() {
         return bool(AUTO_BPM, true);
+    }
+
+    /** 锁定后是否继续追踪节拍变化（大喇叭广播、连播歌单）。 */
+    public static boolean trackLiveTempo() {
+        return bool(TRACK_LIVE_TEMPO, true);
     }
 
     public static int fallbackBpm() {
