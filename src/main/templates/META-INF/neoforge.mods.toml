@@ -38,5 +38,13 @@ versionRange = "[1.5,)"
 ordering = "AFTER"
 side = "CLIENT"
 
+# 可选：网络音乐机：播放列表（便携式播放器）。没装也能正常加载，声音是运行时按类名识别的。
+[[dependencies.${mod_id}]]
+modId = "net_music_list"
+type = "optional"
+versionRange = "[2.0,)"
+ordering = "NONE"
+side = "CLIENT"
+
 [[mixins]]
 config = "catjam_netmusic.mixins.json"

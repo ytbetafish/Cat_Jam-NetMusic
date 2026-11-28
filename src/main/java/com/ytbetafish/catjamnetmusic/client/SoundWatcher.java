@@ -10,6 +10,7 @@ import net.minecraft.client.sounds.AudioStream;
 import net.minecraft.client.sounds.SoundManager;
 
 import javax.sound.sampled.AudioFormat;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -20,12 +21,18 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * <p>不再给 {@code NetMusicSound} / {@code BigMegaphoneSound} 一个个写 mixin，而是像
  * Extreme Sound Muffler 那样盯住 {@code SoundEngine.play(SoundInstance)}：凡是网络音乐机
  * 包（{@code com.github.tartaricacid.netmusic.*}）里出来的流式声音，都算音乐源。
- * 于是音乐机、大喇叭、女仆的音乐背包、精妙背包的音乐播放会一起被覆盖。</p>
+ * 「网络音乐机：播放列表」附属模组（{@code com.gly091020.netMusicListNeoforge.sounds.*}）
+ * 的便携式播放器、播放器实体、末影音乐机也一并接住。
+ * 于是音乐机、大喇叭、女仆的音乐背包、精妙背包、便携式播放器会一起被覆盖。</p>
  *
  * <p>生命周期用官方的 {@link SoundManager#isActive(SoundInstance)} 判断，不依赖具体类。</p>
  */
 public final class SoundWatcher {
     private static final String NETMUSIC_PACKAGE = "com.github.tartaricacid.netmusic.";
+    /** 「网络音乐机：播放列表」附属模组的声音都在这个子包里（便携式播放器、播放器实体、末影音乐机）。 */
+    private static final String MUSIC_LIST_SOUNDS = "com.gly091020.netmusiclistneoforge.sounds.";
+    /** 附属模组里手持播放列表播放的那一个：声音挂在玩家身上。 */
+    private static final String PORTABLE_PLAYER_SOUND = "PlayerNetMusicSound";
     private static final CopyOnWriteArrayList<Tracked> TRACKED = new CopyOnWriteArrayList<>();
     /** 同一个锚点上一首歌锁定的 BPM，换歌时先顶着用，避免每首歌开头都退回 fallback。 */
     private static final Map<String, Double> LAST_BPM = new ConcurrentHashMap<>();
@@ -138,14 +145,19 @@ public final class SoundWatcher {
     }
 
     private static boolean isNetMusicSound(SoundInstance sound) {
-        return sound.getClass().getName().startsWith(NETMUSIC_PACKAGE);
+        String name = sound.getClass().getName().toLowerCase(Locale.ROOT);
+        return name.startsWith(NETMUSIC_PACKAGE) || name.startsWith(MUSIC_LIST_SOUNDS);
     }
 
     private static SourceKind classify(SoundInstance sound, SoundAnchor anchor) {
+        String simpleName = sound.getClass().getSimpleName();
         if (anchor.isEntity()) {
-            return SourceKind.ENTITY_SOURCE;
+            // 便携式播放器挂在玩家身上，和女仆/背包的实体音源区分开，方便单独开关。
+            return PORTABLE_PLAYER_SOUND.equals(simpleName)
+                    ? SourceKind.PORTABLE_PLAYER
+                    : SourceKind.ENTITY_SOURCE;
         }
-        return sound.getClass().getSimpleName().contains("Megaphone")
+        return simpleName.contains("Megaphone")
                 ? SourceKind.BIG_MEGAPHONE
                 : SourceKind.MUSIC_PLAYER;
     }

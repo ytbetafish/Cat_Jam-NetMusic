@@ -4,6 +4,7 @@
 
 - Minecraft **1.21.1** / NeoForge **21.1.x**
 - 硬前置：`cat_jam` 1.3.1+、`netmusic` 1.5.2+
+- 可选：`net_music_list`（网络音乐机：播放列表）2.x，装上后便携式播放器也会让猫跳舞
 - **纯客户端**模组，服务端不用装
 
 ## 效果
@@ -14,6 +15,7 @@
 | 大喇叭广播网络电台 | 同上 |
 | **女仆音乐背包**（Touhou Little Maid 兼容） | 猫围着放歌的女仆点头，女仆走动时跟着走 |
 | **精妙背包音乐播放**（Sophisticated Backpacks 兼容） | 猫围着放歌的玩家点头 |
+| **便携式播放器**（网络音乐机：播放列表 / Net Music: Play List 附属） | 猫跟着随身听歌的玩家点头，边走边听也跟得上 |
 | 一首歌放完 / 方块被拆 / 实体消失 / 退出世界 | 猫自然停下，不会卡在「永远点头」状态 |
 
 节拍不是写死的：模组会读 NetMusic 解码出来的 PCM，实时估这首歌的 BPM，锁定后按真实速度点头，并把相位对齐到拍点上。换歌时还会沿用同一个播放者上一次的 BPM 顶一下，避免每首歌开头都要退回默认速度。
@@ -27,16 +29,20 @@
 它也是盯住 `SoundEngine.play(SoundInstance)` 来认识全部声音，而不是逐个模组适配。
 
 1. `SoundEngine.play(SoundInstance)` 的 `HEAD`：凡是来自 `com.github.tartaricacid.netmusic.*`
-   的流式声音（音乐机、大喇叭、女仆背包、精妙背包……）都登记下来。
+   的流式声音（音乐机、大喇叭、女仆背包、精妙背包……），以及附属模组
+   `com.gly091020.netMusicListNeoforge.sounds.*` 的声音（便携式播放器、播放器实体、末影音乐机），
+   都登记下来。
 2. `play` 里唯一一次 `SoundInstance#getStream` 用 `@WrapOperation` 包一层 `TapAudioStream`，
    抄一份 PCM 给节拍分析。这里用 MixinExtras 的 `@WrapOperation` 而不是 `@Redirect`，
    是为了和别的同样动这里的声音模组（比如 ESM 自己也挂在这里）共存。
 3. **锚点靠字段类型反射**，不写死类名：声音类里只要有 `BlockPos` 字段就按方块注册，
    有 `Entity`（含 `EntityMaid` 这类子类）字段就按实体 id 注册，并按类缓存反射结果。
-   目前四个类正好都能命中：
+   目前这些类正好都能命中：
    - `NetMusicSound` / `BigMegaphoneSound` → `BlockPos pos`
    - `MaidNetMusicSound` → `EntityMaid maid`
    - `NetMusicBackpackSound` → `Entity entity`
+   - `PlayerNetMusicSound`（便携式播放器）→ `Player player`
+   - `PlayerEntityNetMusicSound` → `Entity entity`；`EnderPlayerNetMusicSound` → `BlockPos pos`
 4. **第一次真的读到音频数据**时才 `cat_jam.addMusicSource(...)`。NetMusic 会先缓冲约 4 秒，
    提前注册会让猫对着还没响的方块点头。
 5. `TempoEstimator`：10 ms 短时能量 → 对数差分得到 onset → 减局部均值 → 最近 6 秒的自相关
@@ -63,6 +69,7 @@ SoundEngine.play ── HEAD ──► SoundWatcher（是不是 netmusic 的流�
 | `sources.enable_music_player` | `true` | 音乐机是否让猫跳舞 |
 | `sources.enable_big_megaphone` | `true` | 大喇叭是否让猫跳舞 |
 | `sources.enable_entity_sources` | `true` | 女仆背包 / 精妙背包等实体音源是否让猫跳舞 |
+| `sources.enable_portable_player` | `true` | 便携式播放器（网络音乐机：播放列表附属）是否让猫跳舞 |
 | `rhythm.auto_bpm` | `true` | 自动识别 BPM；关掉就只用 `fallback_bpm` |
 | `rhythm.track_live_tempo` | `true` | 锁定后继续追踪节拍变化（大喇叭广播、连播歌单）；关掉只认第一次锁定的速度 |
 | `rhythm.min_bpm` | `60` | 允许相信的最低速度；低于它的分析结果直接丢弃（30–150） |
@@ -85,7 +92,7 @@ powershell -ExecutionPolicy Bypass -File scripts/setup-libs.ps1 -ModsDir "D:\pcl
 .\gradlew.bat build
 
 # 3. 产物
-# build/libs/catjam_netmusic-1.2.2.jar
+# build/libs/catjam_netmusic-1.3.0.jar
 ```
 
 `libs/` 被 `.gitignore` 忽略：前置模组的 jar 不随仓库分发，请自行从 mods 目录放入。

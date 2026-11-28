@@ -11,6 +11,7 @@ public final class Config {
     private static final ModConfigSpec.BooleanValue ENABLE_MUSIC_PLAYER;
     private static final ModConfigSpec.BooleanValue ENABLE_BIG_MEGAPHONE;
     private static final ModConfigSpec.BooleanValue ENABLE_ENTITY_SOURCES;
+    private static final ModConfigSpec.BooleanValue ENABLE_PORTABLE_PLAYER;
     private static final ModConfigSpec.BooleanValue AUTO_BPM;
     private static final ModConfigSpec.BooleanValue TRACK_LIVE_TEMPO;
     private static final ModConfigSpec.IntValue FALLBACK_BPM;
@@ -33,6 +34,11 @@ public final class Config {
                 .comment("Music played by an entity: maid music backpack (女仆音乐背包),",
                         "Sophisticated Backpacks' music player, and any future Net Music entity source.")
                 .define("enable_entity_sources", true);
+        ENABLE_PORTABLE_PLAYER = builder
+                .comment("Portable music player from the 'Net Music: Play List' add-on (播放列表的便携式播放器),",
+                        "i.e. carrying a playlist around and playing it on the move.",
+                        "Also covers its 'play for entity' and ender-music-player sounds.")
+                .define("enable_portable_player", true);
         builder.pop();
 
         builder.comment("How the beat is chosen.").push("rhythm");
@@ -86,6 +92,10 @@ public final class Config {
 
     public static boolean enableEntitySources() {
         return bool(ENABLE_ENTITY_SOURCES, true);
+    }
+
+    public static boolean enablePortablePlayer() {
+        return bool(ENABLE_PORTABLE_PLAYER, true);
     }
 
     public static boolean autoBpm() {
