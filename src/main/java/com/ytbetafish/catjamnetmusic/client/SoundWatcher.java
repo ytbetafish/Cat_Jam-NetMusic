@@ -60,8 +60,9 @@ public final class SoundWatcher {
             float sampleRate = format == null ? 44100.0f : format.getSampleRate();
             int channels = format == null ? 1 : format.getChannels();
             // 只要开着自动识别，就让估计器持续追踪节拍变化：大喇叭的广播、连播歌单
-            // 都会换 BPM，猫得跟着变速。
-            estimator = new TempoEstimator(sampleRate, channels, Config.trackLiveTempo());
+            // 都会换 BPM，猫得跟着变速。区间外的「爆点 BPM」会在估计器里被直接丢掉。
+            estimator = new TempoEstimator(sampleRate, channels, Config.trackLiveTempo(),
+                    Config.minBpm(), Config.maxBpm());
             tracked.estimator = estimator;
         }
         return new TapAudioStream(stream, estimator);
@@ -165,6 +166,10 @@ public final class SoundWatcher {
             if (bpm <= 0.0) {
                 bpm = 100.0;
             }
+            // 兜底：不管是上次残留的 BPM 还是 fallback，都不许越过配置的区间。
+            double low = Config.minBpm();
+            double high = Config.maxBpm();
+            bpm = Math.max(low, Math.min(high, bpm));
 
             if (!this.registered || Math.abs(bpm - this.registeredBpm) >= 1.0) {
                 double offset = detected > 0.0 ? tempo.secondsUntilNextBeat() : 0.0;

@@ -65,6 +65,8 @@ SoundEngine.play ── HEAD ──► SoundWatcher（是不是 netmusic 的流�
 | `sources.enable_entity_sources` | `true` | 女仆背包 / 精妙背包等实体音源是否让猫跳舞 |
 | `rhythm.auto_bpm` | `true` | 自动识别 BPM；关掉就只用 `fallback_bpm` |
 | `rhythm.track_live_tempo` | `true` | 锁定后继续追踪节拍变化（大喇叭广播、连播歌单）；关掉只认第一次锁定的速度 |
+| `rhythm.min_bpm` | `60` | 允许相信的最低速度；低于它的分析结果直接丢弃（30–150） |
+| `rhythm.max_bpm` | `200` | 允许相信的最高速度；高于它的分析结果直接丢弃（90–400） |
 | `rhythm.fallback_bpm` | `100` | 识别锁定前 / 关闭自动识别时用的 BPM（30–300） |
 | `rhythm.nod_pattern` | `"xX"` | cat_jam 的点头图案：`X` 正常点头、`x` 轻点头、`_` 停顿；长度即循环长度 |
 
@@ -80,7 +82,7 @@ powershell -ExecutionPolicy Bypass -File scripts/setup-libs.ps1 -ModsDir "D:\pcl
 .\gradlew.bat build
 
 # 3. 产物
-# build/libs/catjam_netmusic-1.2.0.jar
+# build/libs/catjam_netmusic-1.2.1.jar
 ```
 
 `libs/` 被 `.gitignore` 忽略：前置模组的 jar 不随仓库分发，请自行从 mods 目录放入。
@@ -99,6 +101,7 @@ java -cp tools/out TempoCheck
 - 反射锚点要求声音类自身持有 `BlockPos` 或 `Entity` 字段。如果以后网络音乐机出一个
   「只有坐标、没有字段」的声音类型，会被安全跳过（不影响它自己播放），届时加一条特判即可。
 - 统计式 BPM 识别对「有人说话的电台」可能锁到错误拍子；现在会每秒跟随一次，但仍建议这类场景关掉 `auto_bpm`。
+- 落在 `[min_bpm, max_bpm]` 之外的分析结果会被整条丢弃（不参与锁定、也不参与换速计数），所以一次爆点不会把速度带偏。不过**比 `max_bpm` 还快一倍以上的音源仍可能被当成半速**（例如 300 BPM 的噪声听起来像 150），这是自相关估计算法的固有歧义。
 - 前 2.6 秒没有足够数据，会先用同一个播放者上次的 BPM（没有则 `fallback_bpm`），锁定后重新登记一次。
 - 3.46 格判定半径、猫需已驯服且坐/趴，都是 cat_jam 本体的规则，本模组不改。
 - 和 Extreme Sound Muffler 同时装没问题：它管音量，我们只读音频流，互不接管。

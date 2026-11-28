@@ -14,6 +14,8 @@ public final class Config {
     private static final ModConfigSpec.BooleanValue AUTO_BPM;
     private static final ModConfigSpec.BooleanValue TRACK_LIVE_TEMPO;
     private static final ModConfigSpec.IntValue FALLBACK_BPM;
+    private static final ModConfigSpec.IntValue MIN_BPM;
+    private static final ModConfigSpec.IntValue MAX_BPM;
     private static final ModConfigSpec.ConfigValue<String> NOD_PATTERN;
 
     static {
@@ -45,6 +47,14 @@ public final class Config {
         FALLBACK_BPM = builder
                 .comment("Tempo used before auto-detection locks, or when auto_bpm is off.")
                 .defineInRange("fallback_bpm", 100, 30, 300);
+        MIN_BPM = builder
+                .comment("Lowest tempo the analyser is allowed to believe.",
+                        "Radio shows / sound effects can produce a silly value for a moment;",
+                        "anything outside [min_bpm, max_bpm] is thrown away instead of being used.")
+                .defineInRange("min_bpm", 60, 30, 150);
+        MAX_BPM = builder
+                .comment("Highest tempo the analyser is allowed to believe.")
+                .defineInRange("max_bpm", 200, 90, 400);
         NOD_PATTERN = builder
                 .comment("cat_jam nod pattern: 'X' normal nod, 'x' slight nod, '_' pause.",
                         "Length defines the loop, e.g. 'xX' alternates slight/normal.")
@@ -83,6 +93,22 @@ public final class Config {
             return FALLBACK_BPM.get();
         } catch (IllegalStateException e) {
             return 100;
+        }
+    }
+
+    public static int minBpm() {
+        try {
+            return MIN_BPM.get();
+        } catch (IllegalStateException e) {
+            return 60;
+        }
+    }
+
+    public static int maxBpm() {
+        try {
+            return MAX_BPM.get();
+        } catch (IllegalStateException e) {
+            return 200;
         }
     }
 

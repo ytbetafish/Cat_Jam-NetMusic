@@ -29,8 +29,9 @@ public final class TempoEstimator {
     private static final int HISTORY = 800;          // 8 秒环形缓冲
     private static final int MIN_FRAMES = 260;       // 攒够 2.6 秒才开始分析
     private static final int ANALYSIS_INTERVAL = 40; // 每 0.4 秒分析一次
-    private static final double MIN_BPM = 60.0;
-    private static final double MAX_BPM = 200.0;
+    /** 默认允许相信的节拍区间；超出的一律丢掉，不让一次爆点污染后面一段时间。 */
+    public static final double DEFAULT_MIN_BPM = 60.0;
+    public static final double DEFAULT_MAX_BPM = 200.0;
     private static final double LOCK_CONFIDENCE = 0.22;
     private static final double PRIOR_CENTER = 115.0;
     private static final double PRIOR_SIGMA = 0.40;
@@ -49,6 +50,8 @@ public final class TempoEstimator {
     private final int channels;
     private final int hopSamples;
     private final boolean trackChanges;
+    private final double minBpm;
+    private final double maxBpm;
 
     private final float[] rawOnset = new float[HISTORY];
     private final float[] flux = new float[HISTORY];
@@ -70,14 +73,22 @@ public final class TempoEstimator {
     private int lastDriftFrame = Integer.MIN_VALUE / 2;
 
     public TempoEstimator(float sampleRate, int channels) {
-        this(sampleRate, channels, true);
+        this(sampleRate, channels, true, DEFAULT_MIN_BPM, DEFAULT_MAX_BPM);
     }
 
     public TempoEstimator(float sampleRate, int channels, boolean trackChanges) {
+        this(sampleRate, channels, trackChanges, DEFAULT_MIN_BPM, DEFAULT_MAX_BPM);
+    }
+
+    public TempoEstimator(float sampleRate, int channels, boolean trackChanges, double minBpm, double maxBpm) {
         this.sampleRate = sampleRate > 1000.0f ? sampleRate : 44100.0f;
         this.channels = Math.max(1, channels);
         this.hopSamples = Math.max(64, Math.round(this.sampleRate / FRAMES_PER_SECOND));
         this.trackChanges = trackChanges;
+        double low = minBpm > 20.0 ? minBpm : DEFAULT_MIN_BPM;
+        double high = maxBpm > low ? maxBpm : DEFAULT_MAX_BPM;
+        this.minBpm = low;
+        this.maxBpm = high;
     }
 
     /**
@@ -144,8 +155,8 @@ public final class TempoEstimator {
             series[i] = flux[source];
         }
 
-        int lagMin = (int) Math.floor(FRAMES_PER_SECOND * 60.0 / MAX_BPM) + 1;
-        int lagMax = (int) Math.ceil(FRAMES_PER_SECOND * 60.0 / MIN_BPM);
+        int lagMin = (int) Math.floor(FRAMES_PER_SECOND * 60.0 / maxBpm) + 1;
+        int lagMax = (int) Math.ceil(FRAMES_PER_SECOND * 60.0 / minBpm);
         lagMax = Math.min(lagMax, length / 2);
         if (lagMax <= lagMin + 2) {
             return;
@@ -230,6 +241,15 @@ public final class TempoEstimator {
             bpm /= 2.0;
         } else if (bpm < 70.0 && bpm * 2.0 <= 190.0) {
             bpm *= 2.0;
+        }
+
+        // 一次爆点（电台里的一句人声、一声音效）经常算出荒谬的速度。区间外的值直接丢，
+        // 既不参与首次锁定，也不参与「换速」计数，免得一次误差污染后面一段时间。
+        if (bpm < minBpm || bpm > maxBpm) {
+            if (Boolean.getBoolean("catjam.tempo.debug")) {
+                System.out.printf("[tempo] rejected %.1f BPM (allowed %.0f-%.0f)%n", bpm, minBpm, maxBpm);
+            }
+            return;
         }
 
         if (!tracking) {

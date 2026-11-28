@@ -21,6 +21,7 @@ public final class TempoCheck {
         check(150.0);
         checkOffset();
         checkLiveTempo();
+        checkOutOfRangeIgnored();
         System.out.println("ALL CHECKS PASSED");
     }
 
@@ -72,6 +73,32 @@ public final class TempoCheck {
             throw new AssertionError("second tempo change not tracked: " + slow);
         }
         System.out.printf("OK  live tempo -> %.1f BPM after source changed to 96 BPM%n", slow);
+    }
+
+    /** 超出 [min,max] 的「爆点」不许改掉已锁定的节拍，但区间内的真实变速仍然要跟。 */
+    private static void checkOutOfRangeIgnored() {
+        TempoEstimator estimator = new TempoEstimator(44100.0f, 1, true, 60.0, 150.0);
+        feed(estimator, 128.0, 8.0);
+        double base = estimator.lockedBpm();
+        if (Math.abs(base - 128.0) > 5.0) {
+            throw new AssertionError("initial lock failed: " + base);
+        }
+
+        // 瞬时 175 BPM：已经超过 max_bpm=150，持续 2 秒足够走完换速判定。
+        feed(estimator, 175.0, 2.0);
+        double afterSpike = estimator.lockedBpm();
+        if (Math.abs(afterSpike - base) > 3.0) {
+            throw new AssertionError("out-of-range spike polluted the tempo: " + base + " -> " + afterSpike);
+        }
+        System.out.printf("OK  175 BPM spike ignored, still %.1f BPM%n", afterSpike);
+
+        // 真正的慢歌照样能跟上。
+        feed(estimator, 96.0, 12.0);
+        double slower = estimator.lockedBpm();
+        if (Math.abs(slower - 96.0) > 6.0) {
+            throw new AssertionError("in-range tempo change lost: " + slower);
+        }
+        System.out.printf("OK  in-range change still tracked -> %.1f BPM%n", slower);
     }
 
     private static void feed(TempoEstimator estimator, double bpm, double seconds) {
