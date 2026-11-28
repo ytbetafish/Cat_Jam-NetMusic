@@ -3,6 +3,7 @@
   "catjam_netmusic.configuration.sources": "Music Sources",
   "catjam_netmusic.configuration.sources.enable_music_player": "Music Player block",
   "catjam_netmusic.configuration.sources.enable_big_megaphone": "Big Megaphone block",
+  "catjam_netmusic.configuration.sources.enable_entity_sources": "Entity music (maid / backpack)",
   "catjam_netmusic.configuration.rhythm": "Rhythm",
   "catjam_netmusic.configuration.rhythm.auto_bpm": "Auto-detect BPM",
   "catjam_netmusic.configuration.rhythm.fallback_bpm": "Fallback BPM",

@@ -3,6 +3,7 @@
   "catjam_netmusic.configuration.sources": "音乐源",
   "catjam_netmusic.configuration.sources.enable_music_player": "音乐机",
   "catjam_netmusic.configuration.sources.enable_big_megaphone": "大喇叭",
+  "catjam_netmusic.configuration.sources.enable_entity_sources": "实体音乐（女仆/背包）",
   "catjam_netmusic.configuration.rhythm": "节拍",
   "catjam_netmusic.configuration.rhythm.auto_bpm": "自动识别 BPM",
   "catjam_netmusic.configuration.rhythm.fallback_bpm": "备用 BPM",

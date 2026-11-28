@@ -4,8 +4,7 @@
   "package": "com.ytbetafish.catjamnetmusic.mixin",
   "compatibilityLevel": "JAVA_21",
   "client": [
-    "NetMusicSoundMixin",
-    "BigMegaphoneSoundMixin"
+    "SoundEngineMixin"
   ],
   "injectors": {
     "defaultRequire": 1

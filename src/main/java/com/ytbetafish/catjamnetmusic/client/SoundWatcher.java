@@ -1,0 +1,191 @@
+package com.ytbetafish.catjamnetmusic.client;
+
+import com.shmove.cat_jam.cat_jam;
+import com.shmove.cat_jam.discs.Disc;
+import com.ytbetafish.catjamnetmusic.Config;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.resources.sounds.SoundInstance;
+import net.minecraft.client.sounds.AudioStream;
+import net.minecraft.client.sounds.SoundManager;
+
+import javax.sound.sampled.AudioFormat;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/**
+ * 声音引擎层面的「网络音乐机监测」。
+ *
+ * <p>不再给 {@code NetMusicSound} / {@code BigMegaphoneSound} 一个个写 mixin，而是像
+ * Extreme Sound Muffler 那样盯住 {@code SoundEngine.play(SoundInstance)}：凡是网络音乐机
+ * 包（{@code com.github.tartaricacid.netmusic.*}）里出来的流式声音，都算音乐源。
+ * 于是音乐机、大喇叭、女仆的音乐背包、精妙背包的音乐播放会一起被覆盖。</p>
+ *
+ * <p>生命周期用官方的 {@link SoundManager#isActive(SoundInstance)} 判断，不依赖具体类。</p>
+ */
+public final class SoundWatcher {
+    private static final String NETMUSIC_PACKAGE = "com.github.tartaricacid.netmusic.";
+    private static final CopyOnWriteArrayList<Tracked> TRACKED = new CopyOnWriteArrayList<>();
+    /** 同一个锚点上一首歌锁定的 BPM，换歌时先顶着用，避免每首歌开头都退回 fallback。 */
+    private static final Map<String, Double> LAST_BPM = new ConcurrentHashMap<>();
+
+    private SoundWatcher() {
+    }
+
+    /** 由 SoundEngine.play 的 HEAD 调用。 */
+    public static void onPlay(SoundInstance sound) {
+        if (!isNetMusicSound(sound) || find(sound) != null) {
+            return;
+        }
+        SoundAnchor anchor = SoundAnchor.of(sound);
+        if (anchor == null) {
+            return;
+        }
+        SourceKind kind = classify(sound, anchor);
+        if (!kind.isEnabled()) {
+            return;
+        }
+        TRACKED.add(new Tracked(sound, anchor, kind, LAST_BPM.getOrDefault(keyOf(anchor), 0.0)));
+    }
+
+    /** 由 SoundEngine.getStream 的返回值调用：给这条音频流挂上节拍分析。 */
+    public static AudioStream wrap(SoundInstance sound, AudioStream stream) {
+        Tracked tracked = find(sound);
+        if (tracked == null) {
+            return stream;
+        }
+        TempoEstimator estimator = tracked.estimator;
+        if (estimator == null) {
+            AudioFormat format = stream.getFormat();
+            float sampleRate = format == null ? 44100.0f : format.getSampleRate();
+            int channels = format == null ? 1 : format.getChannels();
+            estimator = new TempoEstimator(sampleRate, channels);
+            tracked.estimator = estimator;
+        }
+        return new TapAudioStream(stream, estimator);
+    }
+
+    /** 客户端每 tick 调一次。 */
+    public static void tick() {
+        if (Minecraft.getInstance().level == null) {
+            clearAll();
+            return;
+        }
+        SoundManager soundManager = Minecraft.getInstance().getSoundManager();
+        for (Tracked tracked : TRACKED) {
+            if (!soundManager.isActive(tracked.sound)) {
+                drop(tracked);
+                continue;
+            }
+            tracked.update();
+        }
+    }
+
+    private static void drop(Tracked tracked) {
+        // 同一首歌循环播放时，旧实例可能比新实例晚一步被回收。只有没有别的实例
+        // 还挂在这个锚点上时才注销，否则会把新歌的音乐源一起删掉。
+        if (!sharesAnchor(tracked)) {
+            tracked.removeSource();
+        }
+        if (tracked.registeredBpm > 0.0) {
+            LAST_BPM.put(keyOf(tracked.anchor), tracked.registeredBpm);
+        }
+        TRACKED.remove(tracked);
+    }
+
+    private static boolean sharesAnchor(Tracked tracked) {
+        String key = keyOf(tracked.anchor);
+        for (Tracked other : TRACKED) {
+            if (other != tracked && key.equals(keyOf(other.anchor))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void clearAll() {
+        for (Tracked tracked : TRACKED) {
+            tracked.removeSource();
+        }
+        TRACKED.clear();
+    }
+
+    private static Tracked find(SoundInstance sound) {
+        for (Tracked tracked : TRACKED) {
+            if (tracked.sound == sound) {
+                return tracked;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isNetMusicSound(SoundInstance sound) {
+        return sound.getClass().getName().startsWith(NETMUSIC_PACKAGE);
+    }
+
+    private static SourceKind classify(SoundInstance sound, SoundAnchor anchor) {
+        if (anchor.isEntity()) {
+            return SourceKind.ENTITY_SOURCE;
+        }
+        return sound.getClass().getSimpleName().contains("Megaphone")
+                ? SourceKind.BIG_MEGAPHONE
+                : SourceKind.MUSIC_PLAYER;
+    }
+
+    private static String keyOf(SoundAnchor anchor) {
+        return anchor.isEntity() ? "e:" + anchor.entityId() : "b:" + anchor.blockPos().asLong();
+    }
+
+    private static final class Tracked {
+        private final SoundInstance sound;
+        private final SoundAnchor anchor;
+        private final SourceKind kind;
+        private final double seedBpm;
+        private volatile TempoEstimator estimator;
+        private boolean registered;
+        private double registeredBpm;
+
+        private Tracked(SoundInstance sound, SoundAnchor anchor, SourceKind kind, double seedBpm) {
+            this.sound = sound;
+            this.anchor = anchor;
+            this.kind = kind;
+            this.seedBpm = seedBpm;
+        }
+
+        private void update() {
+            TempoEstimator tempo = this.estimator;
+            if (tempo == null || !tempo.hasAudio()) {
+                return;
+            }
+
+            double detected = Config.autoBpm() ? tempo.lockedBpm() : 0.0;
+            double bpm = detected > 0.0 ? detected : (this.seedBpm > 0.0 ? this.seedBpm : Config.fallbackBpm());
+            if (bpm <= 0.0) {
+                bpm = 100.0;
+            }
+
+            if (!this.registered || Math.abs(bpm - this.registeredBpm) >= 1.0) {
+                double offset = detected > 0.0 ? tempo.secondsUntilNextBeat() : 0.0;
+                this.addSource(DiscFactory.create(this.kind.discId(), bpm, offset));
+                this.registered = true;
+                this.registeredBpm = bpm;
+            }
+        }
+
+        private void addSource(Disc disc) {
+            if (this.anchor.isEntity()) {
+                cat_jam.addMusicSource(this.anchor.entityId(), disc);
+            } else {
+                cat_jam.addMusicSource(this.anchor.blockPos(), disc);
+            }
+        }
+
+        private void removeSource() {
+            if (this.anchor.isEntity()) {
+                cat_jam.removeMusicSource(this.anchor.entityId());
+            } else {
+                cat_jam.removeMusicSource(this.anchor.blockPos());
+            }
+        }
+    }
+}

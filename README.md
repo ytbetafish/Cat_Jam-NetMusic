@@ -12,29 +12,42 @@
 | --- | --- |
 | 音乐机（方块）插 CD 放歌 | 3.46 格内、已驯服且坐着/趴着的猫跟着节拍摇头 |
 | 大喇叭广播网络电台 | 同上 |
-| 一首歌放完 / 方块被拆 / 退出世界 | 猫自然停下，不会卡在「永远点头」状态 |
+| **女仆音乐背包**（Touhou Little Maid 兼容） | 猫围着放歌的女仆点头，女仆走动时跟着走 |
+| **精妙背包音乐播放**（Sophisticated Backpacks 兼容） | 猫围着放歌的玩家点头 |
+| 一首歌放完 / 方块被拆 / 实体消失 / 退出世界 | 猫自然停下，不会卡在「永远点头」状态 |
 
-节拍不是写死的：模组会读 NetMusic 解码出来的 PCM，实时估这首歌的 BPM，锁定后按真实速度点头，并把相位对齐到拍点上。
+节拍不是写死的：模组会读 NetMusic 解码出来的 PCM，实时估这首歌的 BPM，锁定后按真实速度点头，并把相位对齐到拍点上。换歌时还会沿用同一个播放者上一次的 BPM 顶一下，避免每首歌开头都要退回默认速度。
 
 ## 实现思路
 
-1. NetMusic 每首歌都会在客户端创建一个 `NetMusicSound`（大喇叭是 `BigMegaphoneSound`），构造参数里带着方块坐标 `pos`。
-2. 两个 mixin 在构造函数 `TAIL` 把 `(sound, pos)` 交给 `JamManager`；在 `getStream` 返回时把 `AudioStream` 包成 `TapAudioStream`，顺手抄一份 PCM 给节拍分析。
-3. **第一次真的读到音频数据**时才 `cat_jam.addMusicSource(pos, disc)`。NetMusic 会先缓冲约 4 秒，提前注册会让猫对着还没响的方块点头。
-4. `TempoEstimator`：10 ms 短时能量 → 对数差分得到 onset → 减局部均值 → 最近 6 秒的自相关找 60–200 BPM 的峰 → 连续两次一致才锁定。
-5. 锁定后用 `secondsUntilNextBeat()` 算相位 offset，重新 `addMusicSource`，让第一下点头落在拍子上。
-6. 声音实例 `isStopped()`、方块实体消失或 `level == null` 时 `removeMusicSource(pos)`。
+**不做「一个声音类一个 mixin」，而是在声音引擎层面统一监测。** 这是参考
+[Extreme Sound Muffler](https://github.com/LeoBeliik/ExtremeSoundMuffler) 的做法：
+它也是盯住 `SoundEngine.play(SoundInstance)` 来认识全部声音，而不是逐个模组适配。
+
+1. `SoundEngine.play(SoundInstance)` 的 `HEAD`：凡是来自 `com.github.tartaricacid.netmusic.*`
+   的流式声音（音乐机、大喇叭、女仆背包、精妙背包……）都登记下来。
+2. `play` 里唯一一次 `SoundInstance#getStream` 用 `@WrapOperation` 包一层 `TapAudioStream`，
+   抄一份 PCM 给节拍分析。这里用 MixinExtras 的 `@WrapOperation` 而不是 `@Redirect`，
+   是为了和别的同样动这里的声音模组（比如 ESM 自己也挂在这里）共存。
+3. **锚点靠字段类型反射**，不写死类名：声音类里只要有 `BlockPos` 字段就按方块注册，
+   有 `Entity`（含 `EntityMaid` 这类子类）字段就按实体 id 注册，并按类缓存反射结果。
+   目前四个类正好都能命中：
+   - `NetMusicSound` / `BigMegaphoneSound` → `BlockPos pos`
+   - `MaidNetMusicSound` → `EntityMaid maid`
+   - `NetMusicBackpackSound` → `Entity entity`
+4. **第一次真的读到音频数据**时才 `cat_jam.addMusicSource(...)`。NetMusic 会先缓冲约 4 秒，
+   提前注册会让猫对着还没响的方块点头。
+5. `TempoEstimator`：10 ms 短时能量 → 对数差分得到 onset → 减局部均值 → 最近 6 秒的自相关
+   找 60–200 BPM 的峰 → 连续两次一致才锁定。锁定后用 `secondsUntilNextBeat()` 算相位 offset，
+   重新 `addMusicSource`，让第一下点头落在拍子上。
+6. 生命周期用官方的 `SoundManager.isActive(SoundInstance)` 判断，声音一停就 `removeMusicSource`。
 
 ```
-NetMusicSound 构造 ─┐
-                    ├─ JamManager.Source{pos, sound, estimator}
-getStream ──────────┘        │
-   TapAudioStream ───────────┤ PCM
-                             ▼
-                      TempoEstimator ── lockedBpm / phase
-                             │
-                             ▼
-             cat_jam.addMusicSource(pos, new Disc(id, bpm, offset))
+SoundEngine.play ── HEAD ──► SoundWatcher（是不是 netmusic 的流式声音？）
+      │                            │
+      └─ getStream ─ WrapOperation ┴─► TapAudioStream ─► TempoEstimator
+                                                      │
+                                        cat_jam.addMusicSource(pos / entityId, Disc)
 ```
 
 ## 配置
@@ -45,6 +58,7 @@ getStream ──────────┘        │
 | --- | --- | --- |
 | `sources.enable_music_player` | `true` | 音乐机是否让猫跳舞 |
 | `sources.enable_big_megaphone` | `true` | 大喇叭是否让猫跳舞 |
+| `sources.enable_entity_sources` | `true` | 女仆背包 / 精妙背包等实体音源是否让猫跳舞 |
 | `rhythm.auto_bpm` | `true` | 自动识别 BPM；关掉就只用 `fallback_bpm` |
 | `rhythm.fallback_bpm` | `100` | 识别锁定前 / 关闭自动识别时用的 BPM（30–300） |
 | `rhythm.nod_pattern` | `"xX"` | cat_jam 的点头图案：`X` 正常点头、`x` 轻点头、`_` 停顿；长度即循环长度 |
@@ -57,11 +71,11 @@ getStream ──────────┘        │
 # 1. 把两个前置 jar 放进 libs/（默认从 PCL 整合包的 mods 目录拷）
 powershell -ExecutionPolicy Bypass -File scripts/setup-libs.ps1 -ModsDir "D:\pcl\.minecraft\versions\整合包\mods"
 
-# 2. 构建（含 BPM 估计的单元测试）
+# 2. 构建
 .\gradlew.bat build
 
 # 3. 产物
-# build/libs/catjam_netmusic-1.0.0.jar
+# build/libs/catjam_netmusic-1.1.0.jar
 ```
 
 `libs/` 被 `.gitignore` 忽略：前置模组的 jar 不随仓库分发，请自行从 mods 目录放入。
@@ -75,13 +89,14 @@ javac -encoding UTF-8 -d tools/out tools/TempoCheck.java src/main/java/com/ytbet
 java -cp tools/out TempoCheck
 ```
 
-
 ## 已知限制
 
-- **女仆音乐背包 / 精妙背包的音乐播放**没有支持：它们的声音实例挂在实体或物品上，不是方块声源，cat_jam 的「方块音乐源」接不进去。
+- 反射锚点要求声音类自身持有 `BlockPos` 或 `Entity` 字段。如果以后网络音乐机出一个
+  「只有坐标、没有字段」的声音类型，会被安全跳过（不影响它自己播放），届时加一条特判即可。
 - 统计式 BPM 识别对「有人说话的电台」可能锁到错误拍子；这类场景建议关掉 `auto_bpm`。
-- 前 2.6 秒没有足够数据，会先用 `fallback_bpm` 跳，锁定后重新登记一次（猫会短暂换一下速度）。
+- 前 2.6 秒没有足够数据，会先用同一个播放者上次的 BPM（没有则 `fallback_bpm`），锁定后重新登记一次。
 - 3.46 格判定半径、猫需已驯服且坐/趴，都是 cat_jam 本体的规则，本模组不改。
+- 和 Extreme Sound Muffler 同时装没问题：它管音量，我们只读音频流，互不接管。
 
 ## 许可
 

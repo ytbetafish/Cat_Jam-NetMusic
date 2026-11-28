@@ -10,6 +10,7 @@ public final class Config {
 
     private static final ModConfigSpec.BooleanValue ENABLE_MUSIC_PLAYER;
     private static final ModConfigSpec.BooleanValue ENABLE_BIG_MEGAPHONE;
+    private static final ModConfigSpec.BooleanValue ENABLE_ENTITY_SOURCES;
     private static final ModConfigSpec.BooleanValue AUTO_BPM;
     private static final ModConfigSpec.IntValue FALLBACK_BPM;
     private static final ModConfigSpec.ConfigValue<String> NOD_PATTERN;
@@ -24,6 +25,10 @@ public final class Config {
         ENABLE_BIG_MEGAPHONE = builder
                 .comment("Big Megaphone block (大喇叭) broadcasting a stream.")
                 .define("enable_big_megaphone", true);
+        ENABLE_ENTITY_SOURCES = builder
+                .comment("Music played by an entity: maid music backpack (女仆音乐背包),",
+                        "Sophisticated Backpacks' music player, and any future Net Music entity source.")
+                .define("enable_entity_sources", true);
         builder.pop();
 
         builder.comment("How the beat is chosen.").push("rhythm");
@@ -52,6 +57,10 @@ public final class Config {
 
     public static boolean enableBigMegaphone() {
         return bool(ENABLE_BIG_MEGAPHONE, true);
+    }
+
+    public static boolean enableEntitySources() {
+        return bool(ENABLE_ENTITY_SOURCES, true);
     }
 
     public static boolean autoBpm() {

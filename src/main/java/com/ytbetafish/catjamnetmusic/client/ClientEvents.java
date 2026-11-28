@@ -17,6 +17,6 @@ public final class ClientEvents {
 
     @SubscribeEvent
     public static void onClientTick(ClientTickEvent.Post event) {
-        JamManager.tick();
+        SoundWatcher.tick();
     }
 }
