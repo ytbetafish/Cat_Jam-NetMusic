@@ -69,6 +69,9 @@ SoundEngine.play ── HEAD ──► SoundWatcher（是不是 netmusic 的流�
 | `rhythm.max_bpm` | `200` | 允许相信的最高速度；高于它的分析结果直接丢弃（90–400） |
 | `rhythm.fallback_bpm` | `100` | 识别锁定前 / 关闭自动识别时用的 BPM（30–300） |
 | `rhythm.nod_pattern` | `"xX"` | cat_jam 的点头图案：`X` 正常点头、`x` 轻点头、`_` 停顿；长度即循环长度 |
+| `debug.log_sound_detection` | `false` | 打开后把「抓到哪个声音、锚点是什么、锁到多少 BPM」写进 `logs/latest.log`，用来排查猫不跳舞 |
+
+两种改法：游戏里 **Mod 列表 → Cat Jam x Net Music → 配置**（NeoForge 按上面的 spec 自动生成界面，改完即时生效）；或者直接编辑 `config/catjam_netmusic-client.toml`，保存后重启游戏。第一次启动会自动生成带注释的默认文件。
 
 ## 构建
 
@@ -82,7 +85,7 @@ powershell -ExecutionPolicy Bypass -File scripts/setup-libs.ps1 -ModsDir "D:\pcl
 .\gradlew.bat build
 
 # 3. 产物
-# build/libs/catjam_netmusic-1.2.1.jar
+# build/libs/catjam_netmusic-1.2.2.jar
 ```
 
 `libs/` 被 `.gitignore` 忽略：前置模组的 jar 不随仓库分发，请自行从 mods 目录放入。

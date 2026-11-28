@@ -53,6 +53,13 @@ public final class TempoEstimator {
     private final double minBpm;
     private final double maxBpm;
 
+    /** 诊断开关：默认读系统属性，模组在运行时会按配置再设置一次。 */
+    private static volatile boolean debug = Boolean.getBoolean("catjam.tempo.debug");
+
+    public static void setDebug(boolean enabled) {
+        debug = enabled;
+    }
+
     private final float[] rawOnset = new float[HISTORY];
     private final float[] flux = new float[HISTORY];
     private int writeIndex;
@@ -225,7 +232,7 @@ public final class TempoEstimator {
             refinedLag = refinedLag / 2.0;
         }
         double bpm = FRAMES_PER_SECOND * 60.0 / refinedLag;
-        if (Boolean.getBoolean("catjam.tempo.debug")) {
+        if (debug) {
             int c = (int) Math.round(refinedLag);
             int h = (int) Math.round(refinedLag / 2.0);
             System.out.printf("[tempo] tracking=%s frame=%d bestLag=%d refined=%.2f bpm=%.1f w=%.3f s(best)=%.3f s(half)=%.3f/%.3f/%.3f%n",
@@ -246,7 +253,7 @@ public final class TempoEstimator {
         // 一次爆点（电台里的一句人声、一声音效）经常算出荒谬的速度。区间外的值直接丢，
         // 既不参与首次锁定，也不参与「换速」计数，免得一次误差污染后面一段时间。
         if (bpm < minBpm || bpm > maxBpm) {
-            if (Boolean.getBoolean("catjam.tempo.debug")) {
+            if (debug) {
                 System.out.printf("[tempo] rejected %.1f BPM (allowed %.0f-%.0f)%n", bpm, minBpm, maxBpm);
             }
             return;

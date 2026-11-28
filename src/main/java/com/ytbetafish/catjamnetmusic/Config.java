@@ -17,6 +17,7 @@ public final class Config {
     private static final ModConfigSpec.IntValue MIN_BPM;
     private static final ModConfigSpec.IntValue MAX_BPM;
     private static final ModConfigSpec.ConfigValue<String> NOD_PATTERN;
+    private static final ModConfigSpec.BooleanValue DEBUG_LOG;
 
     static {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
@@ -59,6 +60,14 @@ public final class Config {
                 .comment("cat_jam nod pattern: 'X' normal nod, 'x' slight nod, '_' pause.",
                         "Length defines the loop, e.g. 'xX' alternates slight/normal.")
                 .define("nod_pattern", "xX");
+        builder.pop();
+
+        builder.comment("Troubleshooting. Turn this on if the cats don't dance and you want to know why.").push("debug");
+        DEBUG_LOG = builder
+                .comment("Log every detected Net Music sound, the anchor it resolved to,",
+                        "and each tempo lock / change to logs/latest.log.",
+                        "Off by default; only meant for diagnosing.")
+                .define("log_sound_detection", false);
         builder.pop();
 
         SPEC = builder.build();
@@ -118,6 +127,10 @@ public final class Config {
         } catch (IllegalStateException e) {
             return "xX";
         }
+    }
+
+    public static boolean debugLog() {
+        return bool(DEBUG_LOG, false);
     }
 
     private static boolean bool(ModConfigSpec.BooleanValue value, boolean fallback) {

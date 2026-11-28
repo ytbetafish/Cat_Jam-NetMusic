@@ -2,6 +2,7 @@ package com.ytbetafish.catjamnetmusic.client;
 
 import com.shmove.cat_jam.cat_jam;
 import com.shmove.cat_jam.discs.Disc;
+import com.ytbetafish.catjamnetmusic.CatJamNetMusic;
 import com.ytbetafish.catjamnetmusic.Config;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.sounds.SoundInstance;
@@ -34,16 +35,26 @@ public final class SoundWatcher {
 
     /** 由 SoundEngine.play 的 HEAD 调用。 */
     public static void onPlay(SoundInstance sound) {
+        TempoEstimator.setDebug(Config.debugLog());
         if (!isNetMusicSound(sound) || find(sound) != null) {
             return;
         }
         SoundAnchor anchor = SoundAnchor.of(sound);
         if (anchor == null) {
+            if (Config.debugLog()) {
+                CatJamNetMusic.LOGGER.info("[catjam_netmusic] skipped {}: no BlockPos / Entity field found",
+                        sound.getClass().getName());
+            }
             return;
         }
         SourceKind kind = classify(sound, anchor);
         if (!kind.isEnabled()) {
             return;
+        }
+        if (Config.debugLog()) {
+            CatJamNetMusic.LOGGER.info("[catjam_netmusic] detected {} -> {} @ {}",
+                    sound.getClass().getSimpleName(), kind,
+                    anchor.isEntity() ? "entity#" + anchor.entityId() : "block " + anchor.blockPos().toShortString());
         }
         TRACKED.add(new Tracked(sound, anchor, kind, LAST_BPM.getOrDefault(keyOf(anchor), 0.0)));
     }
@@ -59,6 +70,10 @@ public final class SoundWatcher {
             AudioFormat format = stream.getFormat();
             float sampleRate = format == null ? 44100.0f : format.getSampleRate();
             int channels = format == null ? 1 : format.getChannels();
+            if (Config.debugLog()) {
+                CatJamNetMusic.LOGGER.info("[catjam_netmusic] audio stream {} Hz / {} ch",
+                        sampleRate, channels);
+            }
             // 只要开着自动识别，就让估计器持续追踪节拍变化：大喇叭的广播、连播歌单
             // 都会换 BPM，猫得跟着变速。区间外的「爆点 BPM」会在估计器里被直接丢掉。
             estimator = new TempoEstimator(sampleRate, channels, Config.trackLiveTempo(),
@@ -173,13 +188,19 @@ public final class SoundWatcher {
 
             if (!this.registered || Math.abs(bpm - this.registeredBpm) >= 1.0) {
                 double offset = detected > 0.0 ? tempo.secondsUntilNextBeat() : 0.0;
-                this.addSource(DiscFactory.create(this.kind.discId(), bpm, offset));
+                this.addSource(DiscFactory.create(this.kind.discId(), bpm, offset), bpm, detected > 0.0);
                 this.registered = true;
                 this.registeredBpm = bpm;
             }
         }
 
-        private void addSource(Disc disc) {
+        private void addSource(Disc disc, double bpm, boolean detected) {
+            if (Config.debugLog()) {
+                CatJamNetMusic.LOGGER.info("[catjam_netmusic] registered {} for {} at {} BPM ({})",
+                        this.kind, this.anchor.isEntity() ? "entity#" + this.anchor.entityId()
+                                : "block " + this.anchor.blockPos().toShortString(),
+                        bpm, detected ? "detected" : "seed/fallback");
+            }
             if (this.anchor.isEntity()) {
                 cat_jam.addMusicSource(this.anchor.entityId(), disc);
             } else {
