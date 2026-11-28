@@ -78,7 +78,7 @@ SoundEngine.play ── HEAD ──► SoundWatcher（是不是 netmusic 的流�
 | `rhythm.nod_pattern` | `"xX"` | cat_jam 的点头图案：`X` 正常点头、`x` 轻点头、`_` 停顿；长度即循环长度 |
 | `debug.log_sound_detection` | `false` | 打开后把「抓到哪个声音、锚点是什么、锁到多少 BPM」写进 `logs/latest.log`，用来排查猫不跳舞 |
 
-两种改法：游戏里 **Mod 列表 → Cat Jam x Net Music → 配置**（NeoForge 按上面的 spec 自动生成界面，改完即时生效）；或者直接编辑 `config/catjam_netmusic-client.toml`，保存后重启游戏。第一次启动会自动生成带注释的默认文件。
+两种改法：游戏里 **Mod 列表 → Cat Jam x Net Music → 配置**（NeoForge 按上面的 spec 自动生成界面，每一项都有中文名称，鼠标悬停能看到这一项具体作用；改完即时生效）；或者直接编辑 `config/catjam_netmusic-client.toml`，保存后重启游戏。第一次启动会自动生成带注释的默认文件。
 
 ## 构建
 
