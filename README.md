@@ -49,12 +49,16 @@
    大喇叭在界面里换台时，旧声音被 `stop()`、新流还在连 HLS，这段空档靠这份登记撑住。
 5. 音频分析出结果后再平滑换成真实 BPM；一个锚点上的声音全部消失后，音乐源还会保留
    `rhythm.switch_grace_seconds`（默认 12 秒），期间新声音进来直接接管；宽限期满才 `removeMusicSource`。
-6. `TempoEstimator`：10 ms 短时能量 → 对数差分得到 onset → 减局部均值 → 最近 6 秒的自相关
+6. **大喇叭再加一条「NetMusic 还认为它在广播吗」的判断**：每 tick 只读地看一眼
+   `BigMegaphoneClientManager.TRACKED_BROADCASTS`（坐标 + 广播范围）。只要玩家还在范围内、
+   这条广播还在，就保证这个坐标上有一份音乐源——哪怕换台后新流一直没连上、一个声音实例都没起来。
+   广播真的消失（点停止 / 拆方块 / 走远）之后，再按第 5 条的宽限期收尾。
+7. `TempoEstimator`：10 ms 短时能量 → 对数差分得到 onset → 减局部均值 → 最近 6 秒的自相关
    找 60–200 BPM 的峰 → 连续两次一致才锁定。锁定后用 `secondsUntilNextBeat()` 算相位 offset，
    重新 `addMusicSource`，让第一下点头落在拍子上。
-7. **锁定后继续追踪**：每秒用 4 秒窗口再算一次，新节拍连续 3 次吻合、且比当前值偏 >6%/4 BPM
+8. **锁定后继续追踪**：每秒用 4 秒窗口再算一次，新节拍连续 3 次吻合、且比当前值偏 >6%/4 BPM
    才换（中间还有 2 秒冷却），BPM 变了就重新登记一次 Disc，猫跟着变速。
-8. 生命周期用官方的 `SoundManager.isActive(SoundInstance)` 判断，加上第 5 条的宽限期兜底。
+9. 生命周期用官方的 `SoundManager.isActive(SoundInstance)` 判断，加上第 5、6 条的兜底。
 
 ```
 SoundEngine.play ── HEAD ──► SoundWatcher（是不是 netmusic 的流式声音？）
@@ -97,7 +101,7 @@ powershell -ExecutionPolicy Bypass -File scripts/setup-libs.ps1 -ModsDir "D:\pcl
 .\gradlew.bat build
 
 # 3. 产物
-# build/libs/catjam_netmusic-1.4.0.jar
+# build/libs/catjam_netmusic-1.4.1.jar
 ```
 
 `libs/` 被 `.gitignore` 忽略：前置模组的 jar 不随仓库分发，请自行从 mods 目录放入。
@@ -119,6 +123,9 @@ java -cp tools/out TempoCheck
 - 落在 `[min_bpm, max_bpm]` 之外的分析结果会被整条丢弃（不参与锁定、也不参与换速计数），所以一次爆点不会把速度带偏。不过**比 `max_bpm` 还快一倍以上的音源仍可能被当成半速**（例如 300 BPM 的噪声听起来像 150），这是自相关估计算法的固有歧义。
 - 前 2.6 秒没有足够数据，会先用同一个播放者上次的 BPM（没有则 `fallback_bpm`），锁定后重新登记一次。
 - 3.46 格判定半径、猫需已驯服且坐/趴，都是 cat_jam 本体的规则，本模组不改。
+- 大喇叭还在广播（NetMusic 自己登记着）、但音频流彻底连不上时，猫会继续按上一次的速度跳。
+  这是刻意的：换台后新流经常要重连几秒甚至几十秒，宁可多跳一会儿也不要在你换台那一下立正。
+  真想让它在没声音时立刻停，把 `rhythm.switch_grace_seconds` 调成 0 即可。
 - 和 Extreme Sound Muffler 同时装没问题：它管音量，我们只读音频流，互不接管。
 
 ## 许可

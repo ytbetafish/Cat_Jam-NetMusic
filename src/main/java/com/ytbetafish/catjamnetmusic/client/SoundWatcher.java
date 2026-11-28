@@ -107,8 +107,31 @@ public final class SoundWatcher {
         }
         SoundManager soundManager = minecraft.getSoundManager();
         long now = minecraft.level.getGameTime();
+        syncMegaphones(minecraft, now);
         for (Anchor state : ANCHORS.values()) {
             state.prune(soundManager, now);
+        }
+    }
+
+    /**
+     * 大喇叭不能只靠声音实例。换台时旧声音先停、新流可能还在连、甚至一直没 play 起来，
+     * 但 NetMusic 自己知道「这个大喇叭还在广播」。只要它在广播且玩家在范围内，就保证
+     * 这个坐标上有一份音乐源，猫不会因为你换了台就立正。
+     */
+    private static void syncMegaphones(Minecraft minecraft, long now) {
+        if (minecraft.player == null || !Config.enableBigMegaphone()) {
+            return;
+        }
+        for (MegaphoneProbe.Entry entry : MegaphoneProbe.entries()) {
+            double range = Math.max(1, entry.range());
+            if (minecraft.player.position().distanceToSqr(entry.pos().getX() + 0.5,
+                    entry.pos().getY() + 0.5, entry.pos().getZ() + 0.5) > range * range) {
+                continue;
+            }
+            SoundAnchor anchor = SoundAnchor.ofBlockPos(entry.pos());
+            Anchor state = ANCHORS.computeIfAbsent(keyOf(anchor), key -> new Anchor(key, anchor, SourceKind.BIG_MEGAPHONE));
+            state.lastSeenTick = now;
+            state.publish(false);
         }
     }
 
@@ -191,6 +214,13 @@ public final class SoundWatcher {
             }
 
             if (this.sounds.isEmpty()) {
+                // 大喇叭换台后，NetMusic 自己也可能在重连/重试，声音实例一个都没有。
+                // 只要它还登记着这条广播，就继续按上一次的速度跳，别让猫中途站住。
+                boolean broadcasting = !this.anchor.isEntity() && MegaphoneProbe.isBroadcasting(this.anchor.blockPos());
+                if (broadcasting) {
+                    this.lastSeenTick = now;
+                    return;
+                }
                 if (now - this.lastSeenTick > Config.switchGraceSeconds() * 20L) {
                     this.removeSource();
                     ANCHORS.remove(this.key);

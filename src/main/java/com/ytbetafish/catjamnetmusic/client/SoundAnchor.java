@@ -33,8 +33,7 @@ public final class SoundAnchor {
         this.entityId = entityId;
     }
 
-    public static SoundAnchor of(SoundInstance sound) {
-        Accessor accessor = ACCESSORS.computeIfAbsent(sound.getClass(), Accessor::scan);
+    public static SoundAnchor of(SoundInstance sound) {        Accessor accessor = ACCESSORS.computeIfAbsent(sound.getClass(), Accessor::scan);
 
         Entity entity = accessor.readEntity(sound);
         if (entity != null && entity.isAlive()) {
@@ -46,6 +45,11 @@ public final class SoundAnchor {
             return new SoundAnchor(pos, -1);
         }
         return null;
+    }
+
+    /** 直接拿一个方块坐标当锚点（大喇叭在没有声音实例时也要有落脚点）。 */
+    public static SoundAnchor ofBlockPos(BlockPos pos) {
+        return pos == null ? null : new SoundAnchor(pos, -1);
     }
 
     public boolean isEntity() {
