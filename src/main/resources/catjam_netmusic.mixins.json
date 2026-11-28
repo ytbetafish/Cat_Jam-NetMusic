@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.ytbetafish.catjamnetmusic.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "NetMusicSoundMixin",
+    "BigMegaphoneSoundMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

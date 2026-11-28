@@ -1,0 +1,84 @@
+package com.ytbetafish.catjamnetmusic;
+
+import net.neoforged.neoforge.common.ModConfigSpec;
+
+/**
+ * 客户端配置。全部是「猫怎么跳」的开关，没有服务端同步的东西。
+ */
+public final class Config {
+    public static final ModConfigSpec SPEC;
+
+    private static final ModConfigSpec.BooleanValue ENABLE_MUSIC_PLAYER;
+    private static final ModConfigSpec.BooleanValue ENABLE_BIG_MEGAPHONE;
+    private static final ModConfigSpec.BooleanValue AUTO_BPM;
+    private static final ModConfigSpec.IntValue FALLBACK_BPM;
+    private static final ModConfigSpec.ConfigValue<String> NOD_PATTERN;
+
+    static {
+        ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
+
+        builder.comment("Which Net Music devices should make cats dance.").push("sources");
+        ENABLE_MUSIC_PLAYER = builder
+                .comment("Music Player block (音乐机) playing a CD.")
+                .define("enable_music_player", true);
+        ENABLE_BIG_MEGAPHONE = builder
+                .comment("Big Megaphone block (大喇叭) broadcasting a stream.")
+                .define("enable_big_megaphone", true);
+        builder.pop();
+
+        builder.comment("How the beat is chosen.").push("rhythm");
+        AUTO_BPM = builder
+                .comment("Analyse the decoded audio and lock onto the real tempo.",
+                        "Disable this if you only want a constant, predictable bob.")
+                .define("auto_bpm", true);
+        FALLBACK_BPM = builder
+                .comment("Tempo used before auto-detection locks, or when auto_bpm is off.")
+                .defineInRange("fallback_bpm", 100, 30, 300);
+        NOD_PATTERN = builder
+                .comment("cat_jam nod pattern: 'X' normal nod, 'x' slight nod, '_' pause.",
+                        "Length defines the loop, e.g. 'xX' alternates slight/normal.")
+                .define("nod_pattern", "xX");
+        builder.pop();
+
+        SPEC = builder.build();
+    }
+
+    private Config() {
+    }
+
+    public static boolean enableMusicPlayer() {
+        return bool(ENABLE_MUSIC_PLAYER, true);
+    }
+
+    public static boolean enableBigMegaphone() {
+        return bool(ENABLE_BIG_MEGAPHONE, true);
+    }
+
+    public static boolean autoBpm() {
+        return bool(AUTO_BPM, true);
+    }
+
+    public static int fallbackBpm() {
+        try {
+            return FALLBACK_BPM.get();
+        } catch (IllegalStateException e) {
+            return 100;
+        }
+    }
+
+    public static String nodPattern() {
+        try {
+            return NOD_PATTERN.get();
+        } catch (IllegalStateException e) {
+            return "xX";
+        }
+    }
+
+    private static boolean bool(ModConfigSpec.BooleanValue value, boolean fallback) {
+        try {
+            return value.get();
+        } catch (IllegalStateException e) {
+            return fallback;
+        }
+    }
+}
