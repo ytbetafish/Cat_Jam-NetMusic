@@ -1,4 +1,4 @@
-# 猫跳网络音乐 · Cat Jam × Net Music
+﻿# 猫跳网络音乐 · Cat Jam × Net Music
 
 让 [cat_jam](https://github.com/shmove/cat_jam) 里的猫，跟着 [网络音乐机 Net Music](https://github.com/TartaricAcid/NetMusic) 放的音乐点头。
 
@@ -12,13 +12,14 @@
 | 场景 | 行为 |
 | --- | --- |
 | 音乐机（方块）插 CD 放歌 | 3.46 格内、已驯服且坐着/趴着的猫跟着节拍摇头 |
-| 大喇叭广播网络电台 | 同上；在 GUI 里**直接换电台**也不用先停再开，猫会无缝续上 |
+| 大喇叭广播网络电台 | 同上 |
 | **女仆音乐背包**（Touhou Little Maid 兼容） | 猫围着放歌的女仆点头，女仆走动时跟着走 |
 | **精妙背包音乐播放**（Sophisticated Backpacks 兼容） | 猫围着放歌的玩家点头 |
 | **便携式播放器**（网络音乐机：播放列表 / Net Music: Play List 附属） | 猫跟着随身听歌的玩家点头，边走边听也跟得上 |
+| **在大喇叭界面里直接换电台** | 换台瞬间旧声音先停、新流还要重连，猫不会跟着立正：按上一次的速度继续跳，新歌识别出来后自然接上 |
 | 一首歌放完 / 方块被拆 / 实体消失 / 退出世界 | 猫自然停下，不会卡在「永远点头」状态 |
 
-节拍不是写死的：模组会读 NetMusic 解码出来的 PCM，实时估这首歌的 BPM，锁定后按真实速度点头，并把相位对齐到拍点上。换歌（包括大喇叭在 GUI 里直接换电台）时，新声音一响就先用同一个播放者上一次的 BPM 接力登记，等新流的节拍算出来再自动校正——中间不会出现「猫集体停住、点一下停止再点开始才恢复」的空窗。
+节拍不是写死的：模组会读 NetMusic 解码出来的 PCM，实时估这首歌的 BPM，锁定后按真实速度点头，并把相位对齐到拍点上。换歌时沿用同一个播放者上一次的 BPM 顶一下；大喇叭换台的那几秒空档也用它撑住，猫不会中途站住。
 
 锁定之后也**不是一锤定音**：每秒用 4 秒滑动窗口重算一次，节拍确实变了（连续 3 次吻合、且偏得超过 6% 或 4 BPM）猫就跟着变速。大喇叭放的广播、连播不停换歌的歌单因此能跟上；普通单曲不会因为一句插话就乱抖。
 
@@ -43,17 +44,17 @@
    - `NetMusicBackpackSound` → `Entity entity`
    - `PlayerNetMusicSound`（便携式播放器）→ `Player player`
    - `PlayerEntityNetMusicSound` → `Entity entity`；`EnderPlayerNetMusicSound` → `BlockPos pos`
-4. **换台不断拍**：同一个方块/实体上一次已经在放时，新声音 `play` 的那一刻就用上次的 BPM
-   先登记一次（只在 30 秒内有效），等真实节拍锁上再换成检测值。NetMusic 会先缓冲几秒，
-   这样换电台时猫不会在这几秒里集体停住；如果流一直给不出数据，6 秒后也会用备用 BPM 先动起来。
-5. `TempoEstimator`：10 ms 短时能量 → 对数差分得到 onset → 减局部均值 → 最近 6 秒的自相关
+4. **登记不是按「声音实例」而是按「锚点」**：一个方块 / 一个实体只有一份音乐源。
+   声音一 `play` 就先用上一次的 BPM（没有则 `fallback_bpm`）登记，不等音频分析——
+   大喇叭在界面里换台时，旧声音被 `stop()`、新流还在连 HLS，这段空档靠这份登记撑住。
+5. 音频分析出结果后再平滑换成真实 BPM；一个锚点上的声音全部消失后，音乐源还会保留
+   `rhythm.switch_grace_seconds`（默认 12 秒），期间新声音进来直接接管；宽限期满才 `removeMusicSource`。
+6. `TempoEstimator`：10 ms 短时能量 → 对数差分得到 onset → 减局部均值 → 最近 6 秒的自相关
    找 60–200 BPM 的峰 → 连续两次一致才锁定。锁定后用 `secondsUntilNextBeat()` 算相位 offset，
    重新 `addMusicSource`，让第一下点头落在拍子上。
-6. **锁定后继续追踪**：每秒用 4 秒窗口再算一次，新节拍连续 3 次吻合、且比当前值偏 >6%/4 BPM
+7. **锁定后继续追踪**：每秒用 4 秒窗口再算一次，新节拍连续 3 次吻合、且比当前值偏 >6%/4 BPM
    才换（中间还有 2 秒冷却），BPM 变了就重新登记一次 Disc，猫跟着变速。
-7. 生命周期用官方的 `SoundManager.isActive(SoundInstance)` 判断，声音一停就 `removeMusicSource`。
-8. **看门狗**：每 tick 核对一次「我们登记过、cat_jam 那边还在不在」，被别的实例的注销顺手删掉
-   （换台瞬间最容易发生）就立刻补登记，不用等下一次节拍变化。
+8. 生命周期用官方的 `SoundManager.isActive(SoundInstance)` 判断，加上第 5 条的宽限期兜底。
 
 ```
 SoundEngine.play ── HEAD ──► SoundWatcher（是不是 netmusic 的流式声音？）
@@ -78,6 +79,7 @@ SoundEngine.play ── HEAD ──► SoundWatcher（是不是 netmusic 的流�
 | `rhythm.min_bpm` | `60` | 允许相信的最低速度；低于它的分析结果直接丢弃（30–150） |
 | `rhythm.max_bpm` | `200` | 允许相信的最高速度；高于它的分析结果直接丢弃（90–400） |
 | `rhythm.fallback_bpm` | `100` | 识别锁定前 / 关闭自动识别时用的 BPM（30–300） |
+| `rhythm.switch_grace_seconds` | `12` | 音源停了以后猫还按上次速度跳多久，等新声音接上（0–60）。大喇叭换台的空档靠它兜住；0 = 立刻停 |
 | `rhythm.nod_pattern` | `"xX"` | cat_jam 的点头图案：`X` 正常点头、`x` 轻点头、`_` 停顿；长度即循环长度 |
 | `debug.log_sound_detection` | `false` | 打开后把「抓到哪个声音、锚点是什么、锁到多少 BPM」写进 `logs/latest.log`，用来排查猫不跳舞 |
 
@@ -95,7 +97,7 @@ powershell -ExecutionPolicy Bypass -File scripts/setup-libs.ps1 -ModsDir "D:\pcl
 .\gradlew.bat build
 
 # 3. 产物
-# build/libs/catjam_netmusic-1.3.2.jar
+# build/libs/catjam_netmusic-1.4.0.jar
 ```
 
 `libs/` 被 `.gitignore` 忽略：前置模组的 jar 不随仓库分发，请自行从 mods 目录放入。
@@ -115,7 +117,7 @@ java -cp tools/out TempoCheck
   「只有坐标、没有字段」的声音类型，会被安全跳过（不影响它自己播放），届时加一条特判即可。
 - 统计式 BPM 识别对「有人说话的电台」可能锁到错误拍子；现在会每秒跟随一次，但仍建议这类场景关掉 `auto_bpm`。
 - 落在 `[min_bpm, max_bpm]` 之外的分析结果会被整条丢弃（不参与锁定、也不参与换速计数），所以一次爆点不会把速度带偏。不过**比 `max_bpm` 还快一倍以上的音源仍可能被当成半速**（例如 300 BPM 的噪声听起来像 150），这是自相关估计算法的固有歧义。
-- 前 2.6 秒没有足够数据，会先用同一个播放者上次的 BPM（没有则 `fallback_bpm`），锁定后重新登记一次；换电台那几秒沿用上一台的 BPM，所以听起来「速度没变」是正常的，追上真实节拍需要几秒。
+- 前 2.6 秒没有足够数据，会先用同一个播放者上次的 BPM（没有则 `fallback_bpm`），锁定后重新登记一次。
 - 3.46 格判定半径、猫需已驯服且坐/趴，都是 cat_jam 本体的规则，本模组不改。
 - 和 Extreme Sound Muffler 同时装没问题：它管音量，我们只读音频流，互不接管。
 

@@ -19,6 +19,8 @@
   "catjam_netmusic.configuration.min_bpm.tooltip": "分析结果低于这个值就整条丢弃：既不参与锁定，也不参与换速。\n用来挡住电台、音效里偶尔冒出来的离谱慢速。范围 30–150，默认 60。",
   "catjam_netmusic.configuration.max_bpm": "最高 BPM",
   "catjam_netmusic.configuration.max_bpm.tooltip": "分析结果高于这个值就整条丢弃，避免一次瞬时爆点把接下来一段时间的速度带偏。\n范围 90–400，默认 200。比上限快一倍以上的曲子仍可能被当成半速，这是自相关算法的固有歧义。",
+  "catjam_netmusic.configuration.switch_grace_seconds": "换台空档宽容时间",
+  "catjam_netmusic.configuration.switch_grace_seconds.tooltip": "一个音源停止后，猫还会按上一次的速度继续跳这么多秒，等新声音接上。\n大喇叭在界面里换电台时，旧声音会先停、新流要重新连接，这段空档全靠它撑住；调成 0 就是旧行为（立刻停）。\n范围 0–60，默认 12 秒。",
   "catjam_netmusic.configuration.fallback_bpm": "备用 BPM",
   "catjam_netmusic.configuration.fallback_bpm.tooltip": "还没锁定节拍时（开头约 2.6 秒样本不够）、或者关掉自动识别时用的速度。\n范围 30–300，默认 100。",
   "catjam_netmusic.configuration.nod_pattern": "点头图案",

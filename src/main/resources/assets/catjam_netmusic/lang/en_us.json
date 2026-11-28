@@ -19,6 +19,8 @@
   "catjam_netmusic.configuration.min_bpm.tooltip": "Any reading below this is thrown away entirely: it can neither lock the tempo nor change it.\nFilters out the absurdly slow values that radio talk or sound effects sometimes produce. Range 30-150, default 60.",
   "catjam_netmusic.configuration.max_bpm": "Maximum BPM",
   "catjam_netmusic.configuration.max_bpm.tooltip": "Any reading above this is thrown away, so one bad spike cannot drag the tempo along for the next few seconds.\nRange 90-400, default 200. Songs more than twice this fast can still be read as half tempo; that ambiguity is inherent to autocorrelation.",
+  "catjam_netmusic.configuration.switch_grace_seconds": "Grace after a station stops",
+  "catjam_netmusic.configuration.switch_grace_seconds.tooltip": "After a source goes quiet, the cats keep dancing at the last tempo for this many seconds, waiting for a new sound to take over.\nWhen you switch stations in a Big Megaphone GUI the old sound stops first and the new stream has to reconnect; this grace covers that gap. Set it to 0 for the old behaviour (stop immediately).\nRange 0-60, default 12 seconds.",
   "catjam_netmusic.configuration.fallback_bpm": "Fallback BPM",
   "catjam_netmusic.configuration.fallback_bpm.tooltip": "Tempo used before detection locks (the first ~2.6 seconds), or when auto-detect is off.\nRange 30-300, default 100.",
   "catjam_netmusic.configuration.nod_pattern": "Nod pattern",

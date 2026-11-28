@@ -17,6 +17,7 @@ public final class Config {
     private static final ModConfigSpec.IntValue FALLBACK_BPM;
     private static final ModConfigSpec.IntValue MIN_BPM;
     private static final ModConfigSpec.IntValue MAX_BPM;
+    private static final ModConfigSpec.IntValue SWITCH_GRACE_SECONDS;
     private static final ModConfigSpec.ConfigValue<String> NOD_PATTERN;
     private static final ModConfigSpec.BooleanValue DEBUG_LOG;
 
@@ -62,6 +63,12 @@ public final class Config {
         MAX_BPM = builder
                 .comment("Highest tempo the analyser is allowed to believe.")
                 .defineInRange("max_bpm", 200, 90, 400);
+        SWITCH_GRACE_SECONDS = builder
+                .comment("How long the cats keep dancing after a Net Music sound stops without a replacement.",
+                        "Big Megaphone re-opens its stream when you switch stations in its GUI; while the new",
+                        "stream is still connecting nothing is playing, and without this grace the cats",
+                        "would stand still the moment you switch. Raise it if your radio takes long to start.")
+                .defineInRange("switch_grace_seconds", 12, 0, 60);
         NOD_PATTERN = builder
                 .comment("cat_jam nod pattern: 'X' normal nod, 'x' slight nod, '_' pause.",
                         "Length defines the loop, e.g. 'xX' alternates slight/normal.")
@@ -131,8 +138,16 @@ public final class Config {
         }
     }
 
-    public static String nodPattern() {
+    /** 声音停了以后还让猫继续跳多久（秒）。大喇叭换台时新流要重新连接，这段空档靠它兜住。 */
+    public static int switchGraceSeconds() {
         try {
+            return SWITCH_GRACE_SECONDS.get();
+        } catch (IllegalStateException e) {
+            return 12;
+        }
+    }
+
+    public static String nodPattern() {        try {
             return NOD_PATTERN.get();
         } catch (IllegalStateException e) {
             return "xX";

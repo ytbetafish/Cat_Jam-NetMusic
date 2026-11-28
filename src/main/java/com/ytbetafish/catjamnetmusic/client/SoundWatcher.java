@@ -8,7 +8,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.client.sounds.AudioStream;
 import net.minecraft.client.sounds.SoundManager;
-import net.minecraft.core.BlockPos;
 
 import javax.sound.sampled.AudioFormat;
 import java.util.Locale;
@@ -23,10 +22,17 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * Extreme Sound Muffler 那样盯住 {@code SoundEngine.play(SoundInstance)}：凡是网络音乐机
  * 包（{@code com.github.tartaricacid.netmusic.*}）里出来的流式声音，都算音乐源。
  * 「网络音乐机：播放列表」附属模组（{@code com.gly091020.netMusicListNeoforge.sounds.*}）
- * 的便携式播放器、播放器实体、末影音乐机也一并接住。
- * 于是音乐机、大喇叭、女仆的音乐背包、精妙背包、便携式播放器会一起被覆盖。</p>
+ * 的便携式播放器、播放器实体、末影音乐机也一并接住。</p>
  *
- * <p>生命周期用官方的 {@link SoundManager#isActive(SoundInstance)} 判断，不依赖具体类。</p>
+ * <p>登记是按「锚点」而不是按「声音实例」做的。大喇叭在 GUI 里换台时，旧的
+ * {@code BigMegaphoneSound} 被 {@code stop()}、新的立刻 {@code play()}，而新流的
+ * HLS 连接往往要几秒才吐 PCM。所以：</p>
+ * <ol>
+ *   <li>声音一 play 就先按上一次的 BPM 登记，不等音频分析；</li>
+ *   <li>音频分析出结果后再平滑地换成真实 BPM；</li>
+ *   <li>一个锚点上的所有声音都消失后，还保留音乐源 {@code switch_grace_seconds} 秒，
+ *       期间新声音进来就直接接管，不会出现「换台 → 猫立正」的空档。</li>
+ * </ol>
  */
 public final class SoundWatcher {
     private static final String NETMUSIC_PACKAGE = "com.github.tartaricacid.netmusic.";
@@ -34,21 +40,8 @@ public final class SoundWatcher {
     private static final String MUSIC_LIST_SOUNDS = "com.gly091020.netmusiclistneoforge.sounds.";
     /** 附属模组里手持播放列表播放的那一个：声音挂在玩家身上。 */
     private static final String PORTABLE_PLAYER_SOUND = "PlayerNetMusicSound";
-
-    private static final CopyOnWriteArrayList<Tracked> TRACKED = new CopyOnWriteArrayList<>();
-    /**
-     * 同一个锚点最近一次播放的 BPM。两件用处：
-     * <ul>
-     *   <li>换歌时先顶着用，避免每首歌开头都退回 fallback；</li>
-     *   <li>大喇叭在 GUI 里直接换电台时，旧声音被停掉、新声音的节拍还没算出来，
-     *       这段时间猫会完全断拍——用这条「接力」立刻补一次注册，猫就无缝续上。</li>
-     * </ul>
-     */
-    private static final Map<String, Seed> LAST_BPM = new ConcurrentHashMap<>();
-    /** 接力只在「这个锚点刚响过」时有效，隔太久的老 BPM 不该再拿来顶。 */
-    private static final long SEED_MEMORY_MS = 30_000L;
-    /** 流一直不给音频数据时，最多等这么久（约 6 秒）就用备用 BPM 先让猫动起来。 */
-    private static final int NO_AUDIO_SEED_TICKS = 120;
+    /** 每个锚点一份状态：谁在响、现在用多少 BPM、最后一次有声音是什么时候。 */
+    private static final Map<String, Anchor> ANCHORS = new ConcurrentHashMap<>();
 
     private SoundWatcher() {
     }
@@ -56,7 +49,7 @@ public final class SoundWatcher {
     /** 由 SoundEngine.play 的 HEAD 调用。 */
     public static void onPlay(SoundInstance sound) {
         TempoEstimator.setDebug(Config.debugLog());
-        if (!isNetMusicSound(sound) || find(sound) != null) {
+        if (!isNetMusicSound(sound)) {
             return;
         }
         SoundAnchor anchor = SoundAnchor.of(sound);
@@ -71,16 +64,15 @@ public final class SoundWatcher {
         if (!kind.isEnabled()) {
             return;
         }
-        String key = keyOf(anchor);
-        Seed seed = LAST_BPM.get(key);
-        double seedBpm = seed != null && System.currentTimeMillis() - seed.atMillis() <= SEED_MEMORY_MS
-                ? seed.bpm()
-                : 0.0;
+        Anchor state = ANCHORS.computeIfAbsent(keyOf(anchor), key -> new Anchor(key, anchor, kind));
         if (Config.debugLog()) {
-            CatJamNetMusic.LOGGER.info("[catjam_netmusic] detected {} -> {} @ {} (seed={})",
-                    sound.getClass().getSimpleName(), kind, describe(anchor), seedBpm);
+            CatJamNetMusic.LOGGER.info("[catjam_netmusic] detected {} -> {} @ {}",
+                    sound.getClass().getSimpleName(), kind,
+                    anchor.isEntity() ? "entity#" + anchor.entityId() : "block " + anchor.blockPos().toShortString());
         }
-        TRACKED.add(new Tracked(sound, anchor, kind, seedBpm));
+        state.add(sound);
+        // 不等音频：先按已知的 BPM 登记，换台/开播的瞬间猫就开始点头。
+        state.publish(false);
     }
 
     /** 由 SoundEngine.getStream 的返回值调用：给这条音频流挂上节拍分析。 */
@@ -95,11 +87,10 @@ public final class SoundWatcher {
             float sampleRate = format == null ? 44100.0f : format.getSampleRate();
             int channels = format == null ? 1 : format.getChannels();
             if (Config.debugLog()) {
-                CatJamNetMusic.LOGGER.info("[catjam_netmusic] audio stream for {}: {} Hz / {} ch",
-                        describe(tracked.anchor), sampleRate, channels);
+                CatJamNetMusic.LOGGER.info("[catjam_netmusic] audio stream {} Hz / {} ch", sampleRate, channels);
             }
             // 只要开着自动识别，就让估计器持续追踪节拍变化：大喇叭的广播、连播歌单
-            // 都会换 BPM，猫得跟着变速。区间外的「爆点 BPM」会在估计器里被直接丢掉。
+            // 都会换 BPM，猫得跟着变速。区间外的「爆点 BPM」会在估计器里直接被丢掉。
             estimator = new TempoEstimator(sampleRate, channels, Config.trackLiveTempo(),
                     Config.minBpm(), Config.maxBpm());
             tracked.estimator = estimator;
@@ -109,53 +100,29 @@ public final class SoundWatcher {
 
     /** 客户端每 tick 调一次。 */
     public static void tick() {
-        if (Minecraft.getInstance().level == null) {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft.level == null) {
             clearAll();
             return;
         }
-        SoundManager soundManager = Minecraft.getInstance().getSoundManager();
-        for (Tracked tracked : TRACKED) {
-            if (!soundManager.isActive(tracked.sound)) {
-                drop(tracked);
-                continue;
-            }
-            tracked.update();
-            tracked.ensureRegistered();
+        SoundManager soundManager = minecraft.getSoundManager();
+        long now = minecraft.level.getGameTime();
+        for (Anchor state : ANCHORS.values()) {
+            state.prune(soundManager, now);
         }
-    }
-
-    private static void drop(Tracked tracked) {
-        // 同一首歌循环播放时，旧实例可能比新实例晚一步被回收。只有没有别的实例
-        // 还挂在这个锚点上时才注销，否则会把新歌的音乐源一起删掉。
-        if (!sharesAnchor(tracked)) {
-            tracked.removeSource();
-        }
-        if (tracked.registeredBpm > 0.0) {
-            LAST_BPM.put(keyOf(tracked.anchor), new Seed(tracked.registeredBpm, System.currentTimeMillis()));
-        }
-        TRACKED.remove(tracked);
-    }
-
-    private static boolean sharesAnchor(Tracked tracked) {
-        String key = keyOf(tracked.anchor);
-        for (Tracked other : TRACKED) {
-            if (other != tracked && key.equals(keyOf(other.anchor))) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static void clearAll() {
-        for (Tracked tracked : TRACKED) {
-            tracked.removeSource();
+        for (Anchor state : ANCHORS.values()) {
+            state.removeSource();
         }
-        TRACKED.clear();
+        ANCHORS.clear();
     }
 
     private static Tracked find(SoundInstance sound) {
-        for (Tracked tracked : TRACKED) {
-            if (tracked.sound == sound) {
+        for (Anchor state : ANCHORS.values()) {
+            Tracked tracked = state.find(sound);
+            if (tracked != null) {
                 return tracked;
             }
         }
@@ -184,123 +151,155 @@ public final class SoundWatcher {
         return anchor.isEntity() ? "e:" + anchor.entityId() : "b:" + anchor.blockPos().asLong();
     }
 
-    private static String describe(SoundAnchor anchor) {
-        return anchor.isEntity() ? "entity#" + anchor.entityId()
-                : "block " + anchor.blockPos().toShortString();
-    }
-
-    /** 分析结果与接力值都要落在配置的区间里，越界就夹回来。 */
-    private static double clampBpm(double bpm) {
-        double low = Config.minBpm();
-        double high = Config.maxBpm();
-        double clamped = Math.max(low, Math.min(high, bpm));
-        return clamped > 0.0 ? clamped : 100.0;
-    }
-
-    private record Seed(double bpm, long atMillis) {
-    }
-
-    private static final class Tracked {
-        private final SoundInstance sound;
+    /** 一个锚点（一个方块 / 一个实体）上的音乐源状态。 */
+    private static final class Anchor {
+        private final String key;
         private final SoundAnchor anchor;
         private final SourceKind kind;
-        private final double seedBpm;
-        private volatile TempoEstimator estimator;
+        private final CopyOnWriteArrayList<Tracked> sounds = new CopyOnWriteArrayList<>();
+        private long lastSeenTick;
+        private double lastDetected;
         private boolean registered;
         private double registeredBpm;
-        private int ticks;
 
-        private Tracked(SoundInstance sound, SoundAnchor anchor, SourceKind kind, double seedBpm) {
-            this.sound = sound;
+        private Anchor(String key, SoundAnchor anchor, SourceKind kind) {
+            this.key = key;
             this.anchor = anchor;
             this.kind = kind;
-            this.seedBpm = seedBpm;
         }
 
-        private void update() {
-            this.ticks++;
+        private void add(SoundInstance sound) {
+            this.sounds.add(new Tracked(sound));
+            this.lastSeenTick = currentTick();
+        }
 
-            // 接线：这个锚点刚刚还在放（换歌 / 大喇叭换电台），旧声音已经停了、新的还在
-            // 缓冲，就先拿上一次的 BPM 顶上，猫不会在换台那几秒里集体停住。
-            if (!this.registered && this.seedBpm > 0.0) {
-                this.register(this.seedBpm, 0.0, "handover");
-                return;
+        private Tracked find(SoundInstance sound) {
+            for (Tracked tracked : this.sounds) {
+                if (tracked.sound == sound) {
+                    return tracked;
+                }
+            }
+            return null;
+        }
+
+        /** 清掉已经不在播放的声音；一个锚点上的声音全没了就进入宽限期。 */
+        private void prune(SoundManager soundManager, long now) {
+            for (Tracked tracked : this.sounds) {
+                if (!soundManager.isActive(tracked.sound)) {
+                    this.sounds.remove(tracked);
+                }
             }
 
-            TempoEstimator tempo = this.estimator;
-            if (tempo == null || !tempo.hasAudio()) {
-                // 音频流迟迟不给数据（换台时旧流关掉、新流打不开），也不能让猫一直傻站着。
-                if (!this.registered && this.ticks >= NO_AUDIO_SEED_TICKS) {
-                    this.register(clampBpm(this.seedBpm > 0.0 ? this.seedBpm : Config.fallbackBpm()),
-                            0.0, "no-audio seed");
+            if (this.sounds.isEmpty()) {
+                if (now - this.lastSeenTick > Config.switchGraceSeconds() * 20L) {
+                    this.removeSource();
+                    ANCHORS.remove(this.key);
                 }
                 return;
             }
 
-            double detected = Config.autoBpm() ? tempo.lockedBpm() : 0.0;
-            double bpm = detected > 0.0 ? detected : (this.seedBpm > 0.0 ? this.seedBpm : Config.fallbackBpm());
+            this.lastSeenTick = now;
+            this.refreshTempo();
+        }
 
-            if (!this.registered || Math.abs(bpm - this.registeredBpm) >= 1.0) {
-                double offset = detected > 0.0 ? tempo.secondsUntilNextBeat() : 0.0;
-                this.register(bpm, offset, detected > 0.0 ? "detected" : "seed/fallback");
+        /** 用当前所有声音里最可信的那个估计值；期间没识别出来就继续沿用上一次的。 */
+        private void refreshTempo() {
+            double detected = 0.0;
+            double bestConfidence = -1.0;
+            for (Tracked tracked : this.sounds) {
+                TempoEstimator estimator = tracked.estimator;
+                if (estimator == null || !estimator.hasAudio()) {
+                    continue;
+                }
+                double value = Config.autoBpm() ? estimator.lockedBpm() : 0.0;
+                if (value <= 0.0) {
+                    continue;
+                }
+                double confidence = estimator.lockedConfidence();
+                if (confidence > bestConfidence) {
+                    bestConfidence = confidence;
+                    detected = value;
+                }
             }
+            if (detected > 0.0) {
+                this.lastDetected = detected;
+            }
+            this.publish(detected > 0.0);
         }
 
         /**
-         * 自查：我们已经登记过音源，cat_jam 那边却没有（比如换台瞬间被别的实例的
-         * {@code removeMusicSource} 顺手删掉），就直接补登记一次，不用等下一次节拍变化。
+         * 把当前 BPM 写进 cat_jam。
+         *
+         * @param detected 本次是不是真的从音频里识别出来的；不是的话不给相位偏移，
+         *                 免得拿着旧歌曲的相位让猫踩错拍
          */
-        private void ensureRegistered() {
-            if (!this.registered || this.registeredBpm <= 0.0) {
+        private void publish(boolean detected) {
+            double bpm = this.lastDetected > 0.0 ? this.lastDetected : Config.fallbackBpm();
+            if (bpm <= 0.0) {
+                bpm = 100.0;
+            }
+            // 兜底：不管是上次残留的 BPM 还是 fallback，都不许越过配置的区间。
+            double low = Config.minBpm();
+            double high = Config.maxBpm();
+            bpm = Math.max(low, Math.min(high, bpm));
+
+            if (this.registered && Math.abs(bpm - this.registeredBpm) < 1.0) {
                 return;
             }
-            boolean alive;
-            var level = Minecraft.getInstance().level;
-            if (this.anchor.isEntity()) {
-                // 实体已经不在客户端世界里时，cat_jam 会主动清掉音源，这时不该跟它对着干。
-                boolean present = level != null && level.getEntity(this.anchor.entityId()) != null;
-                alive = !present || cat_jam.isSourcePlayingFromEntity(this.anchor.entityId());
-            } else {
-                BlockPos pos = this.anchor.blockPos();
-                // 区块没加载时同理。
-                boolean loaded = level != null && level.isLoaded(pos);
-                alive = !loaded || cat_jam.isSourcePlayingAtPos(pos);
-            }
-            if (!alive) {
-                if (Config.debugLog()) {
-                    CatJamNetMusic.LOGGER.info("[catjam_netmusic] source lost for {}, re-registering at {} BPM",
-                            describe(this.anchor), this.registeredBpm);
+
+            double offset = 0.0;
+            if (detected) {
+                for (Tracked tracked : this.sounds) {
+                    TempoEstimator estimator = tracked.estimator;
+                    if (estimator != null && estimator.hasAudio() && estimator.lockedBpm() > 0.0) {
+                        offset = estimator.secondsUntilNextBeat();
+                        break;
+                    }
                 }
-                this.addSource(DiscFactory.create(this.kind.discId(), this.registeredBpm, 0.0),
-                        this.registeredBpm, "watchdog");
             }
-        }
 
-        private void register(double bpm, double offset, String reason) {
-            double clamped = clampBpm(bpm);
-            this.addSource(DiscFactory.create(this.kind.discId(), clamped, offset), clamped, reason);
-            this.registered = true;
-            this.registeredBpm = clamped;
-        }
-
-        private void addSource(Disc disc, double bpm, String reason) {
             if (Config.debugLog()) {
                 CatJamNetMusic.LOGGER.info("[catjam_netmusic] registered {} for {} at {} BPM ({})",
-                        this.kind, describe(this.anchor), bpm, reason);
+                        this.kind,
+                        this.anchor.isEntity() ? "entity#" + this.anchor.entityId()
+                                : "block " + this.anchor.blockPos().toShortString(),
+                        bpm, detected ? "detected" : "last/fallback");
             }
+            Disc disc = DiscFactory.create(this.kind.discId(), bpm, offset);
             if (this.anchor.isEntity()) {
                 cat_jam.addMusicSource(this.anchor.entityId(), disc);
             } else {
                 cat_jam.addMusicSource(this.anchor.blockPos(), disc);
             }
+            this.registered = true;
+            this.registeredBpm = bpm;
         }
 
         private void removeSource() {
+            if (!this.registered) {
+                return;
+            }
             if (this.anchor.isEntity()) {
                 cat_jam.removeMusicSource(this.anchor.entityId());
             } else {
                 cat_jam.removeMusicSource(this.anchor.blockPos());
             }
+            this.registered = false;
+        }
+    }
+
+    private static long currentTick() {
+        Minecraft minecraft = Minecraft.getInstance();
+        return minecraft.level == null ? 0L : minecraft.level.getGameTime();
+    }
+
+    /** 一条具体的流式声音实例，以及挂在它音频流上的节拍估计器。 */
+    private static final class Tracked {
+        private final SoundInstance sound;
+        private volatile TempoEstimator estimator;
+
+        private Tracked(SoundInstance sound) {
+            this.sound = sound;
         }
     }
 }
