@@ -1,5 +1,5 @@
 param(
-    [string]$ModsDir = "D:\pcl\.minecraft\versions\整合包\mods"
+    [string]$ModsDir = (Join-Path $env:USERPROFILE ".minecraft\mods")
 )
 
 $ErrorActionPreference = "Stop"

@@ -104,8 +104,8 @@ SoundEngine.play ── HEAD ──► SoundWatcher（是不是 netmusic 的流�
 需要 **JDK 21**。
 
 ```powershell
-# 1. 把两个前置 jar 放进 libs/（默认从 PCL 整合包的 mods 目录拷）
-powershell -ExecutionPolicy Bypass -File scripts/setup-libs.ps1 -ModsDir "D:\pcl\.minecraft\versions\整合包\mods"
+# 1. 把两个前置 jar 放进 libs/（默认从 %USERPROFILE%\.minecraft\mods 拷）
+powershell -ExecutionPolicy Bypass -File scripts/setup-libs.ps1 -ModsDir "$env:USERPROFILE\.minecraft\mods"
 
 # 2. 构建
 .\gradlew.bat build
@@ -114,7 +114,7 @@ powershell -ExecutionPolicy Bypass -File scripts/setup-libs.ps1 -ModsDir "D:\pcl
 # build/libs/catjam_netmusic-1.0.0.jar
 ```
 
-`libs/` 被 `.gitignore` 忽略：前置模组的 jar 不随仓库分发，请自行从 mods 目录放入。
+`libs/` 被 `.gitignore` 忽略：前置模组的 jar 不随仓库分发，请自行从 mods 目录放入（PCL 等启动器一般在 `versions\<版本名>\mods`）。
 
 > 如果 `gradlew` 卡在 “Downloading gradle-9.2.1-bin.zip”（网络受限时常见），本机装了 Gradle 9.x 的话直接 `gradle build` 即可，两者等价。
 
