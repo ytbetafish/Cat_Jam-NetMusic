@@ -15,6 +15,19 @@
 > 识别出来的 BPM 经常是错的，与其让猫跟着乱跳，不如明确跳过。现在只对音乐响应：
 > 音乐机方块、女仆音乐背包、精妙背包音乐播放、便携式播放器。
 
+## 发布位置
+
+| 平台 | 链接 |
+| --- | --- |
+| GitHub（源码 / 问题反馈） | https://github.com/ytbetafish/Cat_Jam-NetMusic |
+| GitHub Release 1.0.0（jar 下载） | https://github.com/ytbetafish/Cat_Jam-NetMusic/releases/tag/1.0.0 |
+| Modrinth | https://modrinth.com/mod/cat-jam-netmusic |
+| CurseForge | 项目页审核中，通过后在此补链接（作者后台：https://authors.curseforge.com/#/projects/1839125） |
+| MC百科 | 待投稿 |
+| Nexus Mods | 待建页 |
+
+前置模组：[cat_jam](https://modrinth.com/mod/cat-jam) · [Net Music](https://modrinth.com/mod/net-music) · [Net Music: Play List](https://modrinth.com/mod/net-music-play-list)
+
 ## 效果
 
 | 场景 | 行为 |
