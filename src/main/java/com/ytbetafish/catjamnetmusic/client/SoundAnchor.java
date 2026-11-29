@@ -12,9 +12,9 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * 一个「正在响的音乐挂在谁身上」的锚点。
  *
- * <p>网络音乐机的四个客户端声音类虽然各自不同，但都有一个能用的锚点字段：</p>
+ * <p>网络音乐机的几个客户端声音类虽然各自不同，但都有一个能用的锚点字段：</p>
  * <ul>
- *   <li>{@code NetMusicSound} / {@code BigMegaphoneSound} → {@code BlockPos pos}</li>
+ *   <li>{@code NetMusicSound} → {@code BlockPos pos}</li>
  *   <li>{@code MaidNetMusicSound} → {@code EntityMaid maid}</li>
  *   <li>{@code NetMusicBackpackSound} → {@code Entity entity}</li>
  * </ul>
@@ -33,7 +33,8 @@ public final class SoundAnchor {
         this.entityId = entityId;
     }
 
-    public static SoundAnchor of(SoundInstance sound) {        Accessor accessor = ACCESSORS.computeIfAbsent(sound.getClass(), Accessor::scan);
+    public static SoundAnchor of(SoundInstance sound) {
+        Accessor accessor = ACCESSORS.computeIfAbsent(sound.getClass(), Accessor::scan);
 
         Entity entity = accessor.readEntity(sound);
         if (entity != null && entity.isAlive()) {
@@ -45,11 +46,6 @@ public final class SoundAnchor {
             return new SoundAnchor(pos, -1);
         }
         return null;
-    }
-
-    /** 直接拿一个方块坐标当锚点（大喇叭在没有声音实例时也要有落脚点）。 */
-    public static SoundAnchor ofBlockPos(BlockPos pos) {
-        return pos == null ? null : new SoundAnchor(pos, -1);
     }
 
     public boolean isEntity() {

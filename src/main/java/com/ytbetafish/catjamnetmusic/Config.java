@@ -9,7 +9,6 @@ public final class Config {
     public static final ModConfigSpec SPEC;
 
     private static final ModConfigSpec.BooleanValue ENABLE_MUSIC_PLAYER;
-    private static final ModConfigSpec.BooleanValue ENABLE_BIG_MEGAPHONE;
     private static final ModConfigSpec.BooleanValue ENABLE_ENTITY_SOURCES;
     private static final ModConfigSpec.BooleanValue ENABLE_PORTABLE_PLAYER;
     private static final ModConfigSpec.BooleanValue AUTO_BPM;
@@ -17,7 +16,6 @@ public final class Config {
     private static final ModConfigSpec.IntValue FALLBACK_BPM;
     private static final ModConfigSpec.IntValue MIN_BPM;
     private static final ModConfigSpec.IntValue MAX_BPM;
-    private static final ModConfigSpec.IntValue SWITCH_GRACE_SECONDS;
     private static final ModConfigSpec.ConfigValue<String> NOD_PATTERN;
     private static final ModConfigSpec.BooleanValue DEBUG_LOG;
 
@@ -28,9 +26,6 @@ public final class Config {
         ENABLE_MUSIC_PLAYER = builder
                 .comment("Music Player block (音乐机) playing a CD.")
                 .define("enable_music_player", true);
-        ENABLE_BIG_MEGAPHONE = builder
-                .comment("Big Megaphone block (大喇叭) broadcasting a stream.")
-                .define("enable_big_megaphone", true);
         ENABLE_ENTITY_SOURCES = builder
                 .comment("Music played by an entity: maid music backpack (女仆音乐背包),",
                         "Sophisticated Backpacks' music player, and any future Net Music entity source.")
@@ -48,8 +43,8 @@ public final class Config {
                         "Disable this if you only want a constant, predictable bob.")
                 .define("auto_bpm", true);
         TRACK_LIVE_TEMPO = builder
-                .comment("Keep re-checking the tempo after it locks, so a Big Megaphone broadcast",
-                        "or a non-stop playlist that changes BPM will make the cats speed up / slow down.",
+                .comment("Keep re-checking the tempo after it locks, so a non-stop playlist",
+                        "that changes BPM makes the cats speed up / slow down.",
                         "Costs a tiny bit of CPU every second; disable for fixed-tempo songs.")
                 .define("track_live_tempo", true);
         FALLBACK_BPM = builder
@@ -57,18 +52,12 @@ public final class Config {
                 .defineInRange("fallback_bpm", 100, 30, 300);
         MIN_BPM = builder
                 .comment("Lowest tempo the analyser is allowed to believe.",
-                        "Radio shows / sound effects can produce a silly value for a moment;",
+                        "Sound effects / noise can produce a silly value for a moment;",
                         "anything outside [min_bpm, max_bpm] is thrown away instead of being used.")
                 .defineInRange("min_bpm", 60, 30, 150);
         MAX_BPM = builder
                 .comment("Highest tempo the analyser is allowed to believe.")
                 .defineInRange("max_bpm", 200, 90, 400);
-        SWITCH_GRACE_SECONDS = builder
-                .comment("How long the cats keep dancing after a Net Music sound stops without a replacement.",
-                        "Big Megaphone re-opens its stream when you switch stations in its GUI; while the new",
-                        "stream is still connecting nothing is playing, and without this grace the cats",
-                        "would stand still the moment you switch. Raise it if your radio takes long to start.")
-                .defineInRange("switch_grace_seconds", 12, 0, 60);
         NOD_PATTERN = builder
                 .comment("cat_jam nod pattern: 'X' normal nod, 'x' slight nod, '_' pause.",
                         "Length defines the loop, e.g. 'xX' alternates slight/normal.")
@@ -93,10 +82,6 @@ public final class Config {
         return bool(ENABLE_MUSIC_PLAYER, true);
     }
 
-    public static boolean enableBigMegaphone() {
-        return bool(ENABLE_BIG_MEGAPHONE, true);
-    }
-
     public static boolean enableEntitySources() {
         return bool(ENABLE_ENTITY_SOURCES, true);
     }
@@ -109,7 +94,7 @@ public final class Config {
         return bool(AUTO_BPM, true);
     }
 
-    /** 锁定后是否继续追踪节拍变化（大喇叭广播、连播歌单）。 */
+    /** 锁定后是否继续追踪节拍变化（连播歌单换歌时会变）。 */
     public static boolean trackLiveTempo() {
         return bool(TRACK_LIVE_TEMPO, true);
     }
@@ -138,16 +123,8 @@ public final class Config {
         }
     }
 
-    /** 声音停了以后还让猫继续跳多久（秒）。大喇叭换台时新流要重新连接，这段空档靠它兜住。 */
-    public static int switchGraceSeconds() {
+    public static String nodPattern() {
         try {
-            return SWITCH_GRACE_SECONDS.get();
-        } catch (IllegalStateException e) {
-            return 12;
-        }
-    }
-
-    public static String nodPattern() {        try {
             return NOD_PATTERN.get();
         } catch (IllegalStateException e) {
             return "xX";
