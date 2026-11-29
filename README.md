@@ -1,5 +1,7 @@
 # 猫跳网络音乐 · Cat Jam × Net Music
 
+**简介**：把 cat_jam 的「听歌点头」接到网络音乐机上——只要音乐机在放歌，附近的猫就会跟着真实节拍摇头；音乐机方块、女仆音乐背包、精妙背包、播放列表的便携式播放器全都认，纯客户端安装，服务端不用动。
+
 让 [cat_jam](https://github.com/shmove/cat_jam) 里的猫，跟着 [网络音乐机 Net Music](https://github.com/TartaricAcid/NetMusic) 放的音乐点头。
 
 - Minecraft **1.21.1** / NeoForge **21.1.x**
@@ -7,7 +9,9 @@
 - 可选：`net_music_list`（网络音乐机：播放列表）2.x，装上后便携式播放器也会让猫跳舞
 - **纯客户端**模组，服务端不用装
 
-> **1.4.2 起不再支持大喇叭。** 大喇叭放的是网络电台，节奏一直在变、还夹着人声和音效，
+**标签**：`Minecraft` · `NeoForge` · `1.21.1` · `客户端模组` · `cat_jam` · `网络音乐机` · `Net Music` · `BPM 识别` · `音乐节拍` · `女仆` · `精妙背包` · `播放列表` · `点头动画`
+
+> **本版本（1.0.0）不支持大喇叭。** 大喇叭放的是网络电台，节奏一直在变、还夹着人声和音效，
 > 识别出来的 BPM 经常是错的，与其让猫跟着乱跳，不如明确跳过。现在只对音乐响应：
 > 音乐机方块、女仆音乐背包、精妙背包音乐播放、便携式播放器。
 
@@ -94,7 +98,7 @@ powershell -ExecutionPolicy Bypass -File scripts/setup-libs.ps1 -ModsDir "D:\pcl
 .\gradlew.bat build
 
 # 3. 产物
-# build/libs/catjam_netmusic-1.4.2.jar
+# build/libs/catjam_netmusic-1.0.0.jar
 ```
 
 `libs/` 被 `.gitignore` 忽略：前置模组的 jar 不随仓库分发，请自行从 mods 目录放入。
