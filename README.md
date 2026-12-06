@@ -63,6 +63,8 @@
    - `NetMusicBackpackSound` → `Entity entity`
    - `PlayerNetMusicSound`（便携式播放器）→ `Player player`
    - `PlayerEntityNetMusicSound` → `Entity entity`；`EnderPlayerNetMusicSound` → `BlockPos pos`
+   - 附属模组 4.x 起便携式播放器更名为 `RingerSound`（`PlayerNetMusicSound` 已删除）：
+     识别按「已知类名表 + 名字里的 Portable/Ringer 特征」两层判断，老版本装回来也照样能认。
 4. **第一次真的读到音频数据**时才 `cat_jam.addMusicSource(...)`。NetMusic 会先缓冲约 4 秒，
    提前注册会让猫对着还没响的方块点头。
 5. `TempoEstimator`：10 ms 短时能量 → 对数差分得到 onset → 减局部均值 → 最近 6 秒的自相关
@@ -112,6 +114,16 @@ powershell -ExecutionPolicy Bypass -File scripts/setup-libs.ps1 -ModsDir "$env:U
 
 # 3. 产物
 # build/libs/catjam_netmusic-1.0.0.jar
+```
+
+Linux / macOS：
+
+```bash
+# 1. 前置 jar（默认 ~/.minecraft/mods，也可以传某个实例的 mods 目录）
+./scripts/setup-libs.sh ~/.minecraft/mods
+
+# 2. 构建
+./gradlew build
 ```
 
 `libs/` 被 `.gitignore` 忽略：前置模组的 jar 不随仓库分发，请自行从 mods 目录放入（PCL 等启动器一般在 `versions\<版本名>\mods`）。

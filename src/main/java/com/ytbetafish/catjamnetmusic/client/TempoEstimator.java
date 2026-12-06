@@ -62,16 +62,26 @@ public final class TempoEstimator {
         debug = enabled;
     }
 
+    public static boolean debug() {
+        return debug;
+    }
+
     /** 环形缓冲及其索引只在音频线程写，读取时用 {@link #ringLock} 保护，保证相位计算看到完整帧。 */
     private final Object ringLock = new Object();
     private final float[] rawOnset = new float[HISTORY];
     private final float[] flux = new float[HISTORY];
     private int writeIndex;
-    private int frameCount;
+    /**
+     * 音频线程写、主线程读（{@code hasAudio()} 与调试打印），没有放进 {@link #ringLock}，
+     * 所以必须 volatile 保证可见性，否则主线程可能一直看到 0，识别晚一拍。
+     */
+    private volatile int frameCount;
 
     /** 预分配的临时数组：分析路径不再每次 new，减少 GC 和锁内耗时。 */
     private final double[] seriesBuffer = new double[HISTORY];
     private final double[] scoreBuffer = new double[HISTORY / 2 + 4];
+    /** 相位扫描用的快照：锁内只拷贝，计算放到锁外（最长 4 秒）。 */
+    private final float[] phaseBuffer = new float[FRAMES_PER_SECOND * 4];
 
     private double energyAccumulator;
     private int sampleAccumulator;
@@ -108,9 +118,13 @@ public final class TempoEstimator {
     }
 
     /**
-     * 把配置来的区间整理成可用的 [min, max]：两端都夹在 30–400 之内，
-     * 顺序反了或贴在一起时退回默认区间。调用方（配置读取、声音监视）都用这一个口径，
-     * 避免「分析器按 150–200 算、登记时却按 150–90 夹」这种不一致。
+     * 把配置来的区间整理成可用的 [min, max]。
+     *
+     * <p>规则（与实现一致）：某一端越出 30–400 时，<b>该端</b>退回默认值
+     * （min → 60、max → 200），另一端保持原值；顺序写反或两端贴在一起时整体退回默认
+     * 60–200。这里不做「夹到 30/400 边界」——那会让 150/90 这种写反的组合被夹成 150/150，
+     * 反而更难用。调用方（配置读取、声音监视）都用这一个口径，避免「分析器按 150–200 算、
+     * 登记时却按 150–90 夹」这种不一致。</p>
      */
     public static double[] normaliseRange(double minBpm, double maxBpm) {
         double low = minBpm >= 30.0 && minBpm <= 400.0 ? minBpm : DEFAULT_MIN_BPM;
@@ -127,7 +141,7 @@ public final class TempoEstimator {
      * 传入的 buffer 会被读完（调用方应当传 duplicate()）。
      *
      * <p>这里不再整体加锁：解析只由音频线程做，分析结果通过 volatile 字段发布，
-     * 只有环形缓冲的读写和相位计算用 {@link #ringLock} 短暂同步。</p>
+     * 只有环形缓冲的拷贝用 {@link #ringLock} 短暂同步，分析本身在锁外跑。</p>
      */
     public void accept(ByteBuffer pcm) {
         if (pcm == null) {
@@ -377,48 +391,61 @@ public final class TempoEstimator {
     /**
      * 距离下一个「拍点」还有多少秒。用来给 cat_jam 的 Disc 填 offset，
      * 让猫的点头落在拍子上，而不是随便找个相位。
+     *
+     * <p>锁内只把最近 4 秒的 flux 拷进 {@link #phaseBuffer}，相位对齐的循环放到锁外算，
+     * 主线程取 offset 时不会和音频线程的分析抢 {@link #ringLock}。</p>
      */
     public double secondsUntilNextBeat() {
         double bpm = lockedBpm;
         if (bpm <= 0.0) {
             return 0.0;
         }
+        double period = FRAMES_PER_SECOND * 60.0 / bpm;
+        int phases = (int) Math.ceil(period);
+        if (phases <= 0 || !Double.isFinite(period) || period < 1.0) {
+            return 0.0;
+        }
+
+        int length;
         synchronized (ringLock) {
             if (frameCount <= 0) {
                 return 0.0;
             }
-            double period = FRAMES_PER_SECOND * 60.0 / bpm;
-            int length = Math.min(frameCount, FRAMES_PER_SECOND * 4);
-            int phases = (int) Math.ceil(period);
-            if (phases <= 0) {
-                return 0.0;
+            length = Math.min(frameCount, phaseBuffer.length);
+            // 约定 phaseBuffer[length - 1] 是最新一帧。
+            for (int i = 0; i < length; i++) {
+                int source = (writeIndex - length + i + HISTORY * 2) % HISTORY;
+                phaseBuffer[i] = flux[source];
             }
-
-            double bestPhase = 0.0;
-            double bestValue = -1.0;
-            for (int phase = 0; phase < phases; phase++) {
-                double sum = 0.0;
-                int count = 0;
-                for (double back = phase; back < length; back += period) {
-                    int index = (writeIndex - 1 - (int) Math.round(back) + HISTORY * 2) % HISTORY;
-                    sum += flux[index];
-                    count++;
-                }
-                if (count > 0) {
-                    double average = sum / count;
-                    if (average > bestValue) {
-                        bestValue = average;
-                        bestPhase = phase;
-                    }
-                }
-            }
-
-            double remaining = period - (bestPhase % period);
-            if (remaining <= 0.0) {
-                remaining = period;
-            }
-            return remaining / FRAMES_PER_SECOND;
         }
+
+        double bestPhase = 0.0;
+        double bestValue = -1.0;
+        for (int phase = 0; phase < phases; phase++) {
+            double sum = 0.0;
+            int count = 0;
+            for (double back = phase; back < length; back += period) {
+                int index = length - 1 - (int) Math.round(back);
+                if (index < 0 || index >= length) {
+                    continue;
+                }
+                sum += phaseBuffer[index];
+                count++;
+            }
+            if (count > 0) {
+                double average = sum / count;
+                if (average > bestValue) {
+                    bestValue = average;
+                    bestPhase = phase;
+                }
+            }
+        }
+
+        double remaining = period - (bestPhase % period);
+        if (remaining <= 0.0) {
+            remaining = period;
+        }
+        return remaining / FRAMES_PER_SECOND;
     }
 
     public boolean hasAudio() {

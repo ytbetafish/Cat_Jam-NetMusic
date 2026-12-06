@@ -34,8 +34,14 @@ public final class SoundWatcher {
     private static final String NETMUSIC_PACKAGE = "com.github.tartaricacid.netmusic.";
     /** 「网络音乐机：播放列表」附属模组的声音都在这个子包里（便携式播放器、播放器实体、末影音乐机）。 */
     private static final String MUSIC_LIST_SOUNDS = "com.gly091020.netmusiclistneoforge.sounds.";
-    /** 附属模组里手持播放列表播放的那一个：声音挂在玩家身上。 */
-    private static final String PORTABLE_PLAYER_SOUND = "PlayerNetMusicSound";
+    /**
+     * 手持播放列表（便携式播放器）用过的声音类名。上游在 2026-08 的重写里把
+     * {@code PlayerNetMusicSound} 删掉、换成 {@code RingerSound}，所以这里按「已知名单 +
+     * 名字特征」两层匹配，不再只写死一个类名。老版本装回来也照样认。
+     */
+    private static final String[] PORTABLE_PLAYER_SOUNDS = {
+            "PlayerNetMusicSound", "RingerSound", "PortablePlayerSound", "PortableNetMusicSound"
+    };
     /** 大喇叭类的流式声音一律不接（网络电台不适合按 BPM 点头）。 */
     private static final String MEGAPHONE_SOUND = "Megaphone";
     private static final CopyOnWriteArrayList<Tracked> TRACKED = new CopyOnWriteArrayList<>();
@@ -73,6 +79,11 @@ public final class SoundWatcher {
 
     /** 由 SoundEngine.getStream 的返回值调用：给这条音频流挂上节拍分析。 */
     public static AudioStream wrap(SoundInstance sound, AudioStream stream) {
+        if (stream == null) {
+            // future 可能「正常完成」但值是 null（音源没解出来 / 加载失败）。
+            // 没有流就没有可分析的 PCM，更不能去 getFormat()，否则直接 NPE。
+            return null;
+        }
         Tracked tracked = find(sound);
         if (tracked == null) {
             return stream;
@@ -168,14 +179,27 @@ public final class SoundWatcher {
     }
 
     private static SourceKind classify(SoundInstance sound, SoundAnchor anchor) {
-        String simpleName = sound.getClass().getSimpleName();
-        if (anchor.isEntity()) {
-            // 便携式播放器挂在玩家身上，和女仆/背包的实体音源区分开，方便单独开关。
-            return PORTABLE_PLAYER_SOUND.equals(simpleName)
-                    ? SourceKind.PORTABLE_PLAYER
-                    : SourceKind.ENTITY_SOURCE;
+        if (!anchor.isEntity()) {
+            return SourceKind.MUSIC_PLAYER;
         }
-        return SourceKind.MUSIC_PLAYER;
+        String simpleName = sound.getClass().getSimpleName();
+        String lower = simpleName.toLowerCase(Locale.ROOT);
+        // 便携式播放器挂在玩家身上，和女仆/背包的实体音源区分开，方便单独开关。
+        // 不写死单一类名：上游 4.x 已把 PlayerNetMusicSound 改名为 RingerSound。
+        for (String known : PORTABLE_PLAYER_SOUNDS) {
+            if (known.equals(simpleName)) {
+                return SourceKind.PORTABLE_PLAYER;
+            }
+        }
+        if (lower.contains("portable")) {
+            return SourceKind.PORTABLE_PLAYER;
+        }
+        // 兜底：附属模组里「手持播放列表」那一族类名都以 RingerSound 结尾；
+        // 带 entity 的是「播放器实体」，仍按普通实体音源处理。
+        if (lower.contains("ringer") && !lower.contains("entity")) {
+            return SourceKind.PORTABLE_PLAYER;
+        }
+        return SourceKind.ENTITY_SOURCE;
     }
 
     private static String keyOf(SoundAnchor anchor) {

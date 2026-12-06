@@ -1,5 +1,6 @@
 package com.ytbetafish.catjamnetmusic.client;
 
+import com.ytbetafish.catjamnetmusic.CatJamNetMusic;
 import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
@@ -85,7 +86,7 @@ public final class SoundAnchor {
                     if (field.getType() == BlockPos.class) {
                         int score = score(field, BLOCK_HINTS);
                         if (score > bestBlockScore) {
-                            Field accessible = accessible(field);
+                            Field accessible = accessible(field, type);
                             if (accessible != null) {
                                 bestBlock = accessible;
                                 bestBlockScore = score;
@@ -94,7 +95,7 @@ public final class SoundAnchor {
                     } else if (Entity.class.isAssignableFrom(field.getType())) {
                         int score = score(field, ENTITY_HINTS);
                         if (score > bestEntityScore) {
-                            Field accessible = accessible(field);
+                            Field accessible = accessible(field, type);
                             if (accessible != null) {
                                 bestEntity = accessible;
                                 bestEntityScore = score;
@@ -104,12 +105,26 @@ public final class SoundAnchor {
                 }
             }
 
+            if (TempoEstimator.debug()) {
+                CatJamNetMusic.LOGGER.info("[catjam_netmusic] anchor scan {}: block={} (score {}), entity={} (score {})",
+                        type.getSimpleName(),
+                        bestBlock == null ? "-" : bestBlock.getName(), bestBlockScore,
+                        bestEntity == null ? "-" : bestEntity.getName(), bestEntityScore);
+            }
             return new Accessor(bestBlock, bestEntity);
         }
 
-        /** 名字命中提示词得 2 分，否则 0 分；同名同类型的多个字段里挑命中词最多的那个。 */
+        /**
+         * 字段名与提示词的吻合度：完全等于某个提示词得 3 分，包含得 2 分，无关字段 0 分。
+         * 同一类型有多个字段时，靠分数差挑；分数相同时按声明顺序取前者，并在调试日志里能看到。
+         */
         private static int score(Field field, String[] hints) {
             String name = field.getName().toLowerCase(java.util.Locale.ROOT);
+            for (String hint : hints) {
+                if (name.equals(hint)) {
+                    return 3;
+                }
+            }
             for (String hint : hints) {
                 if (name.contains(hint)) {
                     return 2;
@@ -118,11 +133,13 @@ public final class SoundAnchor {
             return 0;
         }
 
-        private static Field accessible(Field field) {
+        private static Field accessible(Field field, Class<?> owner) {
             try {
                 field.setAccessible(true);
                 return field;
             } catch (RuntimeException e) {
+                CatJamNetMusic.LOGGER.warn("[catjam_netmusic] cannot access {}.{}: {}",
+                        owner.getSimpleName(), field.getName(), e.toString());
                 return null;
             }
         }
@@ -135,6 +152,7 @@ public final class SoundAnchor {
                 Object value = this.blockPosField.get(sound);
                 return value instanceof BlockPos pos ? pos : null;
             } catch (ReflectiveOperationException | RuntimeException e) {
+                warnReadFailure("BlockPos", sound, e);
                 return null;
             }
         }
@@ -147,8 +165,14 @@ public final class SoundAnchor {
                 Object value = this.entityField.get(sound);
                 return value instanceof Entity entity ? entity : null;
             } catch (ReflectiveOperationException | RuntimeException e) {
+                warnReadFailure("Entity", sound, e);
                 return null;
             }
+        }
+
+        private void warnReadFailure(String kind, SoundInstance sound, Exception e) {
+            CatJamNetMusic.LOGGER.warn("[catjam_netmusic] reading {} field from {} failed: {}",
+                    kind, sound.getClass().getName(), e.toString());
         }
     }
 }

@@ -155,19 +155,26 @@ public final class TempoCheck {
     /** min/max 写反或被夹到同一侧时，统一退回默认区间，不允许出现 150–90 这种组合。 */
     private static void checkRangeNormalisation() {
         double[] inverted = TempoEstimator.normaliseRange(150.0, 90.0);
-        if (inverted[0] >= inverted[1]) {
-            throw new AssertionError("inverted range not normalised: " + inverted[0] + "-" + inverted[1]);
+        // 行为是「整体退回默认」，不是「夹到 30/400 边界」，这里按真实口径断言。
+        if (inverted[0] != TempoEstimator.DEFAULT_MIN_BPM || inverted[1] != TempoEstimator.DEFAULT_MAX_BPM) {
+            throw new AssertionError("inverted range should fall back to default: " + inverted[0] + "-" + inverted[1]);
         }
         double[] extreme = TempoEstimator.normaliseRange(10.0, 900.0);
-        if (extreme[0] < 30.0 || extreme[1] > 400.0) {
-            throw new AssertionError("out-of-bounds range not clamped: " + extreme[0] + "-" + extreme[1]);
+        if (extreme[0] != TempoEstimator.DEFAULT_MIN_BPM || extreme[1] != TempoEstimator.DEFAULT_MAX_BPM) {
+            throw new AssertionError("out-of-bounds range should fall back to default: " + extreme[0] + "-" + extreme[1]);
         }
         double[] ok = TempoEstimator.normaliseRange(60.0, 200.0);
         if (Math.abs(ok[0] - 60.0) > 1e-9 || Math.abs(ok[1] - 200.0) > 1e-9) {
             throw new AssertionError("valid range changed: " + ok[0] + "-" + ok[1]);
         }
-        System.out.printf("OK  range normalisation: 150/90 -> %.0f–%.0f, 10/900 -> %.0f–%.0f%n",
-                inverted[0], inverted[1], extreme[0], extreme[1]);
+        // 两端都在 30–400 里、顺序也对的组合是合法的（例如配置允许 min=150、max=300），
+        // 这种不该被改动——退回默认只针对越界和写反。
+        double[] partial = TempoEstimator.normaliseRange(150.0, 300.0);
+        if (Math.abs(partial[0] - 150.0) > 1e-9 || Math.abs(partial[1] - 300.0) > 1e-9) {
+            throw new AssertionError("valid narrow range changed: " + partial[0] + "-" + partial[1]);
+        }
+        System.out.printf("OK  range normalisation: 150/90 -> %.0f–%.0f, 10/900 -> %.0f–%.0f, 150/300 -> %.0f–%.0f%n",
+                inverted[0], inverted[1], extreme[0], extreme[1], partial[0], partial[1]);
     }
 
     private static void feed(TempoEstimator estimator, double bpm, double seconds) {
