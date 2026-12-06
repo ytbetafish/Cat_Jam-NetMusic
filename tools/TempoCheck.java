@@ -14,8 +14,9 @@ import java.nio.ByteBuffer;
  * java -cp tools/out TempoCheck
  * </pre>
  *
- * <p>覆盖面：55–220 BPM 每 5 BPM 一档（原来只测 128/90/150 三个「恰好能过」的值，
- * 60–72 与 162–202 的折半/加倍错误完全测不到）；另外测奇数长度分片、相位、换速、
+ * <p>覆盖面：60–200 BPM 每 5 BPM 一档（原来只测 128/90/150 三个「恰好能过」的值，
+ * 60–72 与 162–202 的折半/加倍错误完全测不到）；同一区间再跑一遍叠加 10% 幅度随机
+ * 噪声的信号，检查折半守卫在含噪条件下不会空转；另外测奇数长度分片、相位、换速、
  * 区间外爆点、以及配置区间的交叉校验。</p>
  */
 public final class TempoCheck {
@@ -29,12 +30,37 @@ public final class TempoCheck {
         }
         System.out.printf("OK  %d tempos in 60–200 BPM all within tolerance%n", checked);
 
+        checkNoisy();
         checkOddLengthChunks();
         checkOffset();
         checkLiveTempo();
         checkOutOfRangeIgnored();
         checkRangeNormalisation();
         System.out.println("ALL CHECKS PASSED");
+    }
+
+    /**
+     * 含噪扫描：在节拍器脉冲上叠加 ±10% 幅度的随机噪声（同档位固定种子，结果可复现）。
+     * 折半守卫修好之前，这条路径会把干净信号也误折半；现在要求 60–200 每 10 BPM 一档
+     * 全部落在容差内。
+     */
+    private static void checkNoisy() {
+        int checked = 0;
+        for (double bpm = 60.0; bpm <= 200.0 + 1e-9; bpm += 10.0) {
+            TempoEstimator estimator = new TempoEstimator(44100.0f, 1);
+            feed(estimator, bpm, 12.0, 0.10);
+            double detected = estimator.lockedBpm();
+            if (detected <= 0.0) {
+                throw new AssertionError("noisy: no tempo lock for " + bpm + " BPM");
+            }
+            double tolerance = Math.max(5.0, bpm * 0.06);
+            if (Math.abs(detected - bpm) > tolerance) {
+                throw new AssertionError("noisy: expected ~" + bpm + " BPM (±" + tolerance
+                        + "), detected " + detected);
+            }
+            checked++;
+        }
+        System.out.printf("OK  %d tempos in 60–200 BPM with 10%% noise all within tolerance%n", checked);
     }
 
     private static void check(double bpm) {
@@ -145,20 +171,36 @@ public final class TempoCheck {
     }
 
     private static void feed(TempoEstimator estimator, double bpm, double seconds) {
-        feedInChunks(estimator, bpm, seconds, new int[]{4096});
+        feed(estimator, bpm, seconds, 0.0);
+    }
+
+    private static void feed(TempoEstimator estimator, double bpm, double seconds, double noiseFraction) {
+        feedInChunks(estimator, bpm, seconds, new int[]{4096}, noiseFraction);
     }
 
     private static void feedInChunks(TempoEstimator estimator, double bpm, double seconds, int[] chunkSizes) {
+        feedInChunks(estimator, bpm, seconds, chunkSizes, 0.0);
+    }
+
+    private static void feedInChunks(TempoEstimator estimator, double bpm, double seconds, int[] chunkSizes,
+                                     double noiseFraction) {
         double beatSeconds = 60.0 / bpm;
         int sampleCount = (int) (seconds * SAMPLE_RATE);
         byte[] pcm = new byte[sampleCount * 2];
+        // 固定种子：同一档位的噪声序列每次都一样，失败能直接复现。
+        java.util.Random random = new java.util.Random(Math.round(bpm * 1000.0));
+        double noiseAmplitude = 9000.0 * noiseFraction;
 
         for (int i = 0; i < sampleCount; i++) {
             double time = (double) i / SAMPLE_RATE;
             double phase = time % beatSeconds;
-            short value = phase < 0.035 ? (short) 9000 : 0;
-            pcm[i * 2] = (byte) (value & 0xFF);
-            pcm[i * 2 + 1] = (byte) ((value >> 8) & 0xFF);
+            double value = phase < 0.035 ? 9000.0 : 0.0;
+            if (noiseAmplitude > 0.0) {
+                value += (random.nextDouble() * 2.0 - 1.0) * noiseAmplitude;
+            }
+            short sample = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, value));
+            pcm[i * 2] = (byte) (sample & 0xFF);
+            pcm[i * 2 + 1] = (byte) ((sample >> 8) & 0xFF);
         }
 
         // 用不规整的块大小喂，模拟声音引擎的读取节奏（奇数长度用来测尾字节残留）。
