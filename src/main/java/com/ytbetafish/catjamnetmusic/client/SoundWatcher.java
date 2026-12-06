@@ -35,9 +35,10 @@ public final class SoundWatcher {
     /** 「网络音乐机：播放列表」附属模组的声音都在这个子包里（便携式播放器、播放器实体、末影音乐机）。 */
     private static final String MUSIC_LIST_SOUNDS = "com.gly091020.netmusiclistneoforge.sounds.";
     /**
-     * 手持播放列表（便携式播放器）用过的声音类名。上游在 2026-08 的重写里把
-     * {@code PlayerNetMusicSound} 删掉、换成 {@code RingerSound}，所以这里按「已知名单 +
-     * 名字特征」两层匹配，不再只写死一个类名。老版本装回来也照样认。
+     * 手持播放列表（便携式播放器）用过的声音类名。上游 4.0（2026-08-13 发布）起，
+     * 发布包的 sounds 包里已没有 {@code PlayerNetMusicSound}，只剩 {@code RingerSound}；
+     * 具体是哪个提交删的没有核实（上游仓库当时访问不通），这里按「已知名单 + 名字特征」
+     * 两层匹配，不依赖单一类名，老版本装回来也照样认。
      */
     private static final String[] PORTABLE_PLAYER_SOUNDS = {
             "PlayerNetMusicSound", "RingerSound", "PortablePlayerSound", "PortableNetMusicSound"

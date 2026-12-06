@@ -17,8 +17,10 @@ import java.nio.ByteBuffer;
  *       因此能跟上，而普通单曲不会因为一句广告就乱跳。</li>
  * </ol>
  *
- * <p>输入固定是 {@code PCM_SIGNED 16bit little-endian}——NetMusic 的
- * {@code NetMusicAudioStream} 在交给声音引擎之前已经转成了这个格式。</p>
+ * <p>输入假设：NetMusic 的 {@code NetMusicAudioStream} 会把解码结果统一转成
+ * {@code PCM_SIGNED}，但位深沿用源编码，只有格式未知时才按 16bit 处理；常见在线音源
+ * 都是 16bit little-endian，所以下面按 2 字节一采样解析。若以后遇到 24bit 音源，
+ * 这条假设需要跟着改（见 README「已知限制」）。</p>
  *
  * <p>这个类不碰任何 Minecraft 类型，所以可以直接跑单元测试。</p>
  */
