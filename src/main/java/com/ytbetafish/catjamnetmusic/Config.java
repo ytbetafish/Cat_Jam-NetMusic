@@ -5,6 +5,10 @@ import net.neoforged.neoforge.common.ModConfigSpec;
 
 /**
  * 客户端配置。全部是「猫怎么跳」的开关，没有服务端同步的东西。
+ *
+ * <p>读取走一层 1 秒的缓存：{@link #current()} 把整份配置拍成一个不可变快照，
+ * 调用方（每 tick 的 {@code SoundWatcher}、每次登记的 {@code DiscFactory}）拿同一个对象，
+ * 不再每个 tick 反复碰 {@code ModConfigSpec}。代价是改完配置最多 1 秒才生效。</p>
  */
 public final class Config {
     public static final ModConfigSpec SPEC;
@@ -19,6 +23,12 @@ public final class Config {
     private static final ModConfigSpec.IntValue MAX_BPM;
     private static final ModConfigSpec.ConfigValue<String> NOD_PATTERN;
     private static final ModConfigSpec.BooleanValue DEBUG_LOG;
+
+    /** 缓存有效期：1 秒。配置界面改完基本感觉不到延迟，又省掉了每 tick 的 spec 读取。 */
+    private static final long CACHE_NANOS = 1_000_000_000L;
+
+    private static volatile Snapshot cached;
+    private static volatile long cachedAtNanos;
 
     static {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
@@ -79,45 +89,36 @@ public final class Config {
     private Config() {
     }
 
-    public static boolean enableMusicPlayer() {
-        return bool(ENABLE_MUSIC_PLAYER, true);
+    /** 一份不可变的配置快照。字段就是调用方真正需要的全部值，区间已经整理过。 */
+    public record Snapshot(boolean musicPlayer, boolean entitySources, boolean portablePlayer,
+                           boolean autoBpm, boolean trackLiveTempo,
+                           double minBpm, double maxBpm, int fallbackBpm,
+                           String nodPattern, boolean debugLog) {
     }
 
-    public static boolean enableEntitySources() {
-        return bool(ENABLE_ENTITY_SOURCES, true);
-    }
-
-    public static boolean enablePortablePlayer() {
-        return bool(ENABLE_PORTABLE_PLAYER, true);
-    }
-
-    public static boolean autoBpm() {
-        return bool(AUTO_BPM, true);
-    }
-
-    /** 锁定后是否继续追踪节拍变化（连播歌单换歌时会变）。 */
-    public static boolean trackLiveTempo() {
-        return bool(TRACK_LIVE_TEMPO, true);
-    }
-
-    public static int fallbackBpm() {
-        int value;
-        try {
-            value = FALLBACK_BPM.get();
-        } catch (IllegalStateException e) {
-            value = 100;
+    /** 当前配置快照；最多缓存 1 秒。 */
+    public static Snapshot current() {
+        Snapshot snapshot = cached;
+        if (snapshot != null && System.nanoTime() - cachedAtNanos < CACHE_NANOS) {
+            return snapshot;
         }
-        double[] range = bpmRange();
-        return (int) Math.round(Math.max(range[0], Math.min(range[1], value)));
+        synchronized (Config.class) {
+            long now = System.nanoTime();
+            if (cached != null && now - cachedAtNanos < CACHE_NANOS) {
+                return cached;
+            }
+            cached = read();
+            cachedAtNanos = now;
+            return cached;
+        }
     }
 
-    /**
-     * 允许相信的节拍区间。min/max 是各自独立定义的，玩家可能写出
-     * {@code min_bpm=150, max_bpm=90} 这种自相矛盾的组合；这里统一做一次交叉校验，
-     * 分析器（{@code TempoEstimator}）和登记逻辑（{@code SoundWatcher}）都读这一份结果，
-     * 保证两边夹出来的区间是同一个。
-     */
-    public static double[] bpmRange() {
+    /** 强制下次读取重新拍快照（例如配置界面保存之后想立刻生效）。 */
+    public static void invalidate() {
+        cached = null;
+    }
+
+    private static Snapshot read() {
         int rawMin;
         int rawMax;
         try {
@@ -127,27 +128,81 @@ public final class Config {
             rawMin = 60;
             rawMax = 200;
         }
-        return TempoEstimator.normaliseRange(rawMin, rawMax);
+        // min/max 是各自独立定义的，玩家可能写出 min_bpm=150, max_bpm=90 这种自相矛盾的组合；
+        // 分析器（TempoEstimator）和登记逻辑（SoundWatcher）共用这一份整理后的区间。
+        double[] range = TempoEstimator.normaliseRange(rawMin, rawMax);
+
+        int fallback;
+        try {
+            fallback = FALLBACK_BPM.get();
+        } catch (IllegalStateException e) {
+            fallback = 100;
+        }
+        int clampedFallback = (int) Math.round(Math.max(range[0], Math.min(range[1], fallback)));
+
+        String pattern;
+        try {
+            pattern = NOD_PATTERN.get();
+        } catch (IllegalStateException e) {
+            pattern = "xX";
+        }
+
+        return new Snapshot(
+                bool(ENABLE_MUSIC_PLAYER, true),
+                bool(ENABLE_ENTITY_SOURCES, true),
+                bool(ENABLE_PORTABLE_PLAYER, true),
+                bool(AUTO_BPM, true),
+                bool(TRACK_LIVE_TEMPO, true),
+                range[0], range[1], clampedFallback,
+                pattern,
+                bool(DEBUG_LOG, false));
+    }
+
+    public static boolean enableMusicPlayer() {
+        return current().musicPlayer();
+    }
+
+    public static boolean enableEntitySources() {
+        return current().entitySources();
+    }
+
+    public static boolean enablePortablePlayer() {
+        return current().portablePlayer();
+    }
+
+    public static boolean autoBpm() {
+        return current().autoBpm();
+    }
+
+    /** 锁定后是否继续追踪节拍变化（连播歌单换歌时会变）。 */
+    public static boolean trackLiveTempo() {
+        return current().trackLiveTempo();
+    }
+
+    public static int fallbackBpm() {
+        return current().fallbackBpm();
+    }
+
+    /** 允许相信的节拍区间，已做过交叉校验。 */
+    public static double[] bpmRange() {
+        Snapshot snapshot = current();
+        return new double[]{snapshot.minBpm(), snapshot.maxBpm()};
     }
 
     public static int minBpm() {
-        return (int) Math.round(bpmRange()[0]);
+        return (int) Math.round(current().minBpm());
     }
 
     public static int maxBpm() {
-        return (int) Math.round(bpmRange()[1]);
+        return (int) Math.round(current().maxBpm());
     }
 
     public static String nodPattern() {
-        try {
-            return NOD_PATTERN.get();
-        } catch (IllegalStateException e) {
-            return "xX";
-        }
+        return current().nodPattern();
     }
 
     public static boolean debugLog() {
-        return bool(DEBUG_LOG, false);
+        return current().debugLog();
     }
 
     private static boolean bool(ModConfigSpec.BooleanValue value, boolean fallback) {

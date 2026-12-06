@@ -14,8 +14,9 @@ import java.util.List;
  * 所以我们只给一段无限长的节拍，靠 {@link TempoEstimator} 把 BPM 修正对。</p>
  */
 public final class DiscFactory {
-    private static NodPattern cachedPattern;
-    private static String cachedPatternSource = "";
+    /** 主线程 / 音频线程都会调用，缓存字段用 volatile，避免读到半更新的组合。 */
+    private static volatile NodPattern cachedPattern;
+    private static volatile String cachedPatternSource = "";
 
     private DiscFactory() {
     }

@@ -14,10 +14,9 @@ import java.nio.ByteBuffer;
  * java -cp tools/out TempoCheck
  * </pre>
  *
- * <p>覆盖面：60–200 BPM 每 5 BPM 一档（原来只测 128/90/150 三个「恰好能过」的值，
- * 60–72 与 162–202 的折半/加倍错误完全测不到）；同一区间再跑一遍叠加 10% 幅度随机
- * 噪声的信号，检查折半守卫在含噪条件下不会空转；另外测奇数长度分片、相位、换速、
- * 区间外爆点、以及配置区间的交叉校验。</p>
+ * <p>覆盖面：60–200 BPM 每 5 BPM 一档；同区间再跑一遍叠加 10% 幅度随机噪声；
+ * 24bit 采样（3 字节、奇数分片）、奇数长度分片、相位、换速、区间外爆点、
+ * 以及配置区间的交叉校验。</p>
  */
 public final class TempoCheck {
     private static final int SAMPLE_RATE = 44100;
@@ -28,9 +27,10 @@ public final class TempoCheck {
             check(bpm);
             checked++;
         }
-        System.out.printf("OK  %d tempos in 60–200 BPM all within tolerance%n", checked);
+        System.out.printf("OK  %d tempos in 60-200 BPM all within tolerance%n", checked);
 
         checkNoisy();
+        checkWideSamples();
         checkOddLengthChunks();
         checkOffset();
         checkLiveTempo();
@@ -39,10 +39,21 @@ public final class TempoCheck {
         System.out.println("ALL CHECKS PASSED");
     }
 
+    private static void check(double bpm) {
+        TempoEstimator estimator = new TempoEstimator(44100.0f, 1);
+        feed(estimator, bpm, 12.0);
+        double detected = estimator.lockedBpm();
+        if (detected <= 0.0) {
+            throw new AssertionError("no tempo lock for " + bpm + " BPM");
+        }
+        double tolerance = Math.max(4.0, bpm * 0.05);
+        if (Math.abs(detected - bpm) > tolerance) {
+            throw new AssertionError("expected ~" + bpm + " BPM (+-" + tolerance + "), detected " + detected);
+        }
+    }
+
     /**
-     * 含噪扫描：在节拍器脉冲上叠加 ±10% 幅度的随机噪声（同档位固定种子，结果可复现）。
-     * 折半守卫修好之前，这条路径会把干净信号也误折半；现在要求 60–200 每 10 BPM 一档
-     * 全部落在容差内。
+     * 含噪扫描：在节拍器脉冲上叠加 +-10% 幅度的随机噪声（同档位固定种子，结果可复现）。
      */
     private static void checkNoisy() {
         int checked = 0;
@@ -55,25 +66,26 @@ public final class TempoCheck {
             }
             double tolerance = Math.max(5.0, bpm * 0.06);
             if (Math.abs(detected - bpm) > tolerance) {
-                throw new AssertionError("noisy: expected ~" + bpm + " BPM (±" + tolerance
+                throw new AssertionError("noisy: expected ~" + bpm + " BPM (+-" + tolerance
                         + "), detected " + detected);
             }
             checked++;
         }
-        System.out.printf("OK  %d tempos in 60–200 BPM with 10%% noise all within tolerance%n", checked);
+        System.out.printf("OK  %d tempos in 60-200 BPM with 10%% noise all within tolerance%n", checked);
     }
 
-    private static void check(double bpm) {
-        TempoEstimator estimator = new TempoEstimator(44100.0f, 1);
-        feed(estimator, bpm, 12.0);
+    /**
+     * 24bit（3 字节 little-endian）采样：位深沿用源编码，估计器要按格式解析，
+     * 不能假定恒为 2 字节。用奇数分片顺便验证「不足一个采样」的尾巴也接对了。
+     */
+    private static void checkWideSamples() {
+        TempoEstimator estimator = new TempoEstimator(44100.0f, 1, true, 60.0, 200.0, 3);
+        feedInChunks(estimator, 90.0, 12.0, new int[]{4097, 8191, 3, 16381}, 0.0, 3);
         double detected = estimator.lockedBpm();
-        if (detected <= 0.0) {
-            throw new AssertionError("no tempo lock for " + bpm + " BPM");
+        if (Math.abs(detected - 90.0) > 5.0) {
+            throw new AssertionError("24-bit samples broke the estimate: " + detected);
         }
-        double tolerance = Math.max(4.0, bpm * 0.05);
-        if (Math.abs(detected - bpm) > tolerance) {
-            throw new AssertionError("expected ~" + bpm + " BPM (±" + tolerance + "), detected " + detected);
-        }
+        System.out.printf("OK  24-bit samples (3-byte, odd chunks) -> %.1f BPM%n", detected);
     }
 
     /** 奇数长度的分片：不能让一个字节被静默丢掉，否则之后采样全部错位。 */
@@ -152,10 +164,9 @@ public final class TempoCheck {
         System.out.printf("OK  in-range change still tracked -> %.1f BPM%n", slower);
     }
 
-    /** min/max 写反或被夹到同一侧时，统一退回默认区间，不允许出现 150–90 这种组合。 */
+    /** min/max 写反或越界时，统一退回默认区间；合法区间不许被改。 */
     private static void checkRangeNormalisation() {
         double[] inverted = TempoEstimator.normaliseRange(150.0, 90.0);
-        // 行为是「整体退回默认」，不是「夹到 30/400 边界」，这里按真实口径断言。
         if (inverted[0] != TempoEstimator.DEFAULT_MIN_BPM || inverted[1] != TempoEstimator.DEFAULT_MAX_BPM) {
             throw new AssertionError("inverted range should fall back to default: " + inverted[0] + "-" + inverted[1]);
         }
@@ -167,13 +178,12 @@ public final class TempoCheck {
         if (Math.abs(ok[0] - 60.0) > 1e-9 || Math.abs(ok[1] - 200.0) > 1e-9) {
             throw new AssertionError("valid range changed: " + ok[0] + "-" + ok[1]);
         }
-        // 两端都在 30–400 里、顺序也对的组合是合法的（例如配置允许 min=150、max=300），
-        // 这种不该被改动——退回默认只针对越界和写反。
+        // 两端都在 30-400 里、顺序也对的组合是合法的（配置允许 min=150、max=300），不许被改动。
         double[] partial = TempoEstimator.normaliseRange(150.0, 300.0);
         if (Math.abs(partial[0] - 150.0) > 1e-9 || Math.abs(partial[1] - 300.0) > 1e-9) {
             throw new AssertionError("valid narrow range changed: " + partial[0] + "-" + partial[1]);
         }
-        System.out.printf("OK  range normalisation: 150/90 -> %.0f–%.0f, 10/900 -> %.0f–%.0f, 150/300 -> %.0f–%.0f%n",
+        System.out.printf("OK  range normalisation: 150/90 -> %.0f-%.0f, 10/900 -> %.0f-%.0f, 150/300 -> %.0f-%.0f%n",
                 inverted[0], inverted[1], extreme[0], extreme[1], partial[0], partial[1]);
     }
 
@@ -182,18 +192,18 @@ public final class TempoCheck {
     }
 
     private static void feed(TempoEstimator estimator, double bpm, double seconds, double noiseFraction) {
-        feedInChunks(estimator, bpm, seconds, new int[]{4096}, noiseFraction);
+        feedInChunks(estimator, bpm, seconds, new int[]{4096}, noiseFraction, 2);
     }
 
     private static void feedInChunks(TempoEstimator estimator, double bpm, double seconds, int[] chunkSizes) {
-        feedInChunks(estimator, bpm, seconds, chunkSizes, 0.0);
+        feedInChunks(estimator, bpm, seconds, chunkSizes, 0.0, 2);
     }
 
     private static void feedInChunks(TempoEstimator estimator, double bpm, double seconds, int[] chunkSizes,
-                                     double noiseFraction) {
+                                     double noiseFraction, int bytesPerSample) {
         double beatSeconds = 60.0 / bpm;
         int sampleCount = (int) (seconds * SAMPLE_RATE);
-        byte[] pcm = new byte[sampleCount * 2];
+        byte[] pcm = new byte[sampleCount * bytesPerSample];
         // 固定种子：同一档位的噪声序列每次都一样，失败能直接复现。
         java.util.Random random = new java.util.Random(Math.round(bpm * 1000.0));
         double noiseAmplitude = 9000.0 * noiseFraction;
@@ -206,8 +216,7 @@ public final class TempoCheck {
                 value += (random.nextDouble() * 2.0 - 1.0) * noiseAmplitude;
             }
             short sample = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, value));
-            pcm[i * 2] = (byte) (sample & 0xFF);
-            pcm[i * 2 + 1] = (byte) ((sample >> 8) & 0xFF);
+            writeSample(pcm, i * bytesPerSample, bytesPerSample, sample);
         }
 
         // 用不规整的块大小喂，模拟声音引擎的读取节奏（奇数长度用来测尾字节残留）。
@@ -222,6 +231,14 @@ public final class TempoCheck {
             buffer.flip();
             estimator.accept(buffer);
             offset += length;
+        }
+    }
+
+    /** 把 16bit 幅度值写成 N 字节 little-endian（24bit = 低两字节 + 符号扩展一字节）。 */
+    private static void writeSample(byte[] pcm, int offset, int bytes, int value16) {
+        int shifted = value16 << (8 * (bytes - 2));
+        for (int b = 0; b < bytes; b++) {
+            pcm[offset + b] = (byte) (shifted >> (8 * b));
         }
     }
 }

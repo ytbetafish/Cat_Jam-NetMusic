@@ -18,9 +18,9 @@ import java.nio.ByteBuffer;
  * </ol>
  *
  * <p>输入假设：NetMusic 的 {@code NetMusicAudioStream} 会把解码结果统一转成
- * {@code PCM_SIGNED}，但位深沿用源编码，只有格式未知时才按 16bit 处理；常见在线音源
- * 都是 16bit little-endian，所以下面按 2 字节一采样解析。若以后遇到 24bit 音源，
- * 这条假设需要跟着改（见 README「已知限制」）。</p>
+ * {@code PCM_SIGNED}（little-endian），位深沿用源编码、未知时才按 16bit。这里按格式里的
+ * 位深解析 1/2/3/4 字节采样（8bit 按带符号字节，24/32bit 取最高两字节，只用于能量与
+ * 自相关），所以 16bit 之外也不用再改代码。</p>
  *
  * <p>这个类不碰任何 Minecraft 类型，所以可以直接跑单元测试。</p>
  */
@@ -56,16 +56,25 @@ public final class TempoEstimator {
     private final boolean trackChanges;
     private final double minBpm;
     private final double maxBpm;
+    /** 每个采样的字节数：1/2/3/4，来自音频格式；未知时按 2（16bit）。 */
+    private final int bytesPerSample;
 
-    /** 诊断开关：默认读系统属性，模组在运行时会按配置再设置一次。 */
-    private static volatile boolean debug = Boolean.getBoolean("catjam.tempo.debug");
+    /** 诊断开关的默认值；每个实例可以单独覆盖（同一个进程里可能有多个音源）。 */
+    private static volatile boolean debugDefault = Boolean.getBoolean("catjam.tempo.debug");
+    private volatile boolean debug = debugDefault;
 
+    /** 全局默认（系统属性 / 没有配置时的行为）；新实例创建时继承这个值。 */
     public static void setDebug(boolean enabled) {
-        debug = enabled;
+        debugDefault = enabled;
     }
 
     public static boolean debug() {
-        return debug;
+        return debugDefault;
+    }
+
+    /** 单个估计器的诊断开关：{@code SoundWatcher} 建实例时按配置打一次。 */
+    public void setDebugEnabled(boolean enabled) {
+        this.debug = enabled;
     }
 
     /** 环形缓冲及其索引只在音频线程写，读取时用 {@link #ringLock} 保护，保证相位计算看到完整帧。 */
@@ -87,8 +96,12 @@ public final class TempoEstimator {
 
     private double energyAccumulator;
     private int sampleAccumulator;
-    /** 上一段 PCM 长度为奇数时留下的那个字节，下次接上，避免采样错位。 */
-    private int leftoverByte = -1;
+    /**
+     * 不足一个采样（1/2/3/4 字节）时留下的尾巴，下一段 PCM 接上，避免采样错位。
+     * 原来是单个 byte，只能处理「奇数长度丢 1 字节」；改成按位深累积更通用。
+     */
+    private final byte[] pendingSample = new byte[4];
+    private int pendingBytes;
     private float previousLogEnergy;
     private float recentOnsetSum;
 
@@ -110,10 +123,20 @@ public final class TempoEstimator {
     }
 
     public TempoEstimator(float sampleRate, int channels, boolean trackChanges, double minBpm, double maxBpm) {
+        this(sampleRate, channels, trackChanges, minBpm, maxBpm, 2);
+    }
+
+    /**
+     * @param bytesPerSample 每个采样的字节数（1/2/3/4），由音频格式的位深决定；
+     *                       Net Music 常见是 16bit（2 字节），未知时也按 2 处理
+     */
+    public TempoEstimator(float sampleRate, int channels, boolean trackChanges, double minBpm, double maxBpm,
+                          int bytesPerSample) {
         this.sampleRate = sampleRate > 1000.0f ? sampleRate : 44100.0f;
         this.channels = Math.max(1, channels);
         this.hopSamples = Math.max(64, Math.round(this.sampleRate / FRAMES_PER_SECOND));
         this.trackChanges = trackChanges;
+        this.bytesPerSample = bytesPerSample >= 1 && bytesPerSample <= 4 ? bytesPerSample : 2;
         double[] range = normaliseRange(minBpm, maxBpm);
         this.minBpm = range[0];
         this.maxBpm = range[1];
@@ -149,19 +172,29 @@ public final class TempoEstimator {
         if (pcm == null) {
             return;
         }
-        if (leftoverByte >= 0 && pcm.hasRemaining()) {
-            int hi = pcm.get() & 0xFF;
-            pushSample((short) (leftoverByte | (hi << 8)));
-            leftoverByte = -1;
+        while (pcm.hasRemaining()) {
+            pendingSample[pendingBytes++] = pcm.get();
+            if (pendingBytes == bytesPerSample) {
+                pushSample(decodeSample());
+                pendingBytes = 0;
+            }
         }
-        while (pcm.remaining() >= 2) {
-            int lo = pcm.get() & 0xFF;
-            int hi = pcm.get() & 0xFF;
-            pushSample((short) (lo | (hi << 8)));
+    }
+
+    /**
+     * 按位深把累积好的字节解成一个采样值（统一缩放到 16bit 幅度，只用于能量/自相关）。
+     *
+     * <p>Net Music 输出的是 little-endian PCM：8bit 是带符号字节，16bit 取低两字节，
+     * 24/32bit 取最高的两字节——对 BPM 分析来说保留高位的动态范围就够了。</p>
+     */
+    private short decodeSample() {
+        if (bytesPerSample == 1) {
+            return (short) (pendingSample[0] << 8);
         }
-        if (leftoverByte < 0 && pcm.remaining() == 1) {
-            leftoverByte = pcm.get() & 0xFF;
-        }
+        int hi = bytesPerSample - 2;
+        int low8 = pendingSample[hi] & 0xFF;
+        int high8 = pendingSample[hi + 1] & 0xFF;
+        return (short) (low8 | (high8 << 8));
     }
 
     private void pushSample(short sample) {

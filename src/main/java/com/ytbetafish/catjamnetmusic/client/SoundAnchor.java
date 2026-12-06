@@ -1,6 +1,7 @@
 package com.ytbetafish.catjamnetmusic.client;
 
 import com.ytbetafish.catjamnetmusic.CatJamNetMusic;
+import com.ytbetafish.catjamnetmusic.Config;
 import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
@@ -105,7 +106,7 @@ public final class SoundAnchor {
                 }
             }
 
-            if (TempoEstimator.debug()) {
+            if (Config.current().debugLog()) {
                 CatJamNetMusic.LOGGER.info("[catjam_netmusic] anchor scan {}: block={} (score {}), entity={} (score {})",
                         type.getSimpleName(),
                         bestBlock == null ? "-" : bestBlock.getName(), bestBlockScore,

@@ -13,12 +13,18 @@ public enum SourceKind {
     /** 「网络音乐机：播放列表」附属模组的便携式播放器（跟着玩家走）。 */
     PORTABLE_PLAYER;
 
-    public boolean isEnabled() {
+    /** 用调用方已经取好的配置快照判断，避免每次分类都重新读配置。 */
+    public boolean isEnabled(Config.Snapshot config) {
         return switch (this) {
-            case MUSIC_PLAYER -> Config.enableMusicPlayer();
-            case ENTITY_SOURCE -> Config.enableEntitySources();
-            case PORTABLE_PLAYER -> Config.enablePortablePlayer();
+            case MUSIC_PLAYER -> config.musicPlayer();
+            case ENTITY_SOURCE -> config.entitySources();
+            case PORTABLE_PLAYER -> config.portablePlayer();
         };
+    }
+
+    /** 也保留无参版本，方便别处直接判断。 */
+    public boolean isEnabled() {
+        return isEnabled(Config.current());
     }
 
     /** cat_jam 只拿它写日志，但保留一点可读性总归是好的。 */
