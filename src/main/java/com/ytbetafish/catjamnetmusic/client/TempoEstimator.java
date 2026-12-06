@@ -9,7 +9,7 @@ import java.nio.ByteBuffer;
  * <ol>
  *   <li>每 10 ms 算一次短时能量（RMS），取对数后做差分，得到「起音强度（onset）」；</li>
  *   <li>减掉最近 1 秒的均值，抑制持续音和音量渐变；</li>
- *   <li>对最近 6 秒的 onset 序列做归一化自相关，在 60–200 BPM 的 lag 区间里找峰；</li>
+ *   <li>对最近 6 秒的 onset 序列做归一化自相关，在配置的 BPM 区间对应 lag 里找峰；</li>
  *   <li>用对数域的 115 BPM 先验加权，避免把 2 拍/半拍选成主拍；</li>
  *   <li>连续两次分析都落在同一个值（±3%）才「锁定」，避免猫抖个不停；</li>
  *   <li>锁定之后每秒用 4 秒滑动窗口再算一次：如果新节拍连续 3 次都对上、且和当前值
@@ -45,6 +45,8 @@ public final class TempoEstimator {
     private static final double DRIFT_CONFIDENCE = 0.25;
     /** 两次换速之间至少隔 2 秒。 */
     private static final int DRIFT_COOLDOWN = 200;
+    /** 折半守卫：半个周期的相关性至少要到当前峰的 35%，才认为「半拍才是真周期」。 */
+    private static final double HALF_PERIOD_RATIO = 0.35;
 
     private final float sampleRate;
     private final int channels;
@@ -60,13 +62,21 @@ public final class TempoEstimator {
         debug = enabled;
     }
 
+    /** 环形缓冲及其索引只在音频线程写，读取时用 {@link #ringLock} 保护，保证相位计算看到完整帧。 */
+    private final Object ringLock = new Object();
     private final float[] rawOnset = new float[HISTORY];
     private final float[] flux = new float[HISTORY];
     private int writeIndex;
     private int frameCount;
 
+    /** 预分配的临时数组：分析路径不再每次 new，减少 GC 和锁内耗时。 */
+    private final double[] seriesBuffer = new double[HISTORY];
+    private final double[] scoreBuffer = new double[HISTORY / 2 + 4];
+
     private double energyAccumulator;
     private int sampleAccumulator;
+    /** 上一段 PCM 长度为奇数时留下的那个字节，下次接上，避免采样错位。 */
+    private int leftoverByte = -1;
     private float previousLogEnergy;
     private float recentOnsetSum;
 
@@ -92,29 +102,57 @@ public final class TempoEstimator {
         this.channels = Math.max(1, channels);
         this.hopSamples = Math.max(64, Math.round(this.sampleRate / FRAMES_PER_SECOND));
         this.trackChanges = trackChanges;
-        double low = minBpm > 20.0 ? minBpm : DEFAULT_MIN_BPM;
-        double high = maxBpm > low ? maxBpm : DEFAULT_MAX_BPM;
-        this.minBpm = low;
-        this.maxBpm = high;
+        double[] range = normaliseRange(minBpm, maxBpm);
+        this.minBpm = range[0];
+        this.maxBpm = range[1];
+    }
+
+    /**
+     * 把配置来的区间整理成可用的 [min, max]：两端都夹在 30–400 之内，
+     * 顺序反了或贴在一起时退回默认区间。调用方（配置读取、声音监视）都用这一个口径，
+     * 避免「分析器按 150–200 算、登记时却按 150–90 夹」这种不一致。
+     */
+    public static double[] normaliseRange(double minBpm, double maxBpm) {
+        double low = minBpm >= 30.0 && minBpm <= 400.0 ? minBpm : DEFAULT_MIN_BPM;
+        double high = maxBpm >= 30.0 && maxBpm <= 400.0 ? maxBpm : DEFAULT_MAX_BPM;
+        if (high <= low) {
+            low = DEFAULT_MIN_BPM;
+            high = DEFAULT_MAX_BPM;
+        }
+        return new double[]{low, high};
     }
 
     /**
      * 喂一段 PCM。允许分片、允许任意字节长度：内部按 hop 边界自己切。
      * 传入的 buffer 会被读完（调用方应当传 duplicate()）。
+     *
+     * <p>这里不再整体加锁：解析只由音频线程做，分析结果通过 volatile 字段发布，
+     * 只有环形缓冲的读写和相位计算用 {@link #ringLock} 短暂同步。</p>
      */
-    public synchronized void accept(ByteBuffer pcm) {
+    public void accept(ByteBuffer pcm) {
         if (pcm == null) {
             return;
+        }
+        if (leftoverByte >= 0 && pcm.hasRemaining()) {
+            int hi = pcm.get() & 0xFF;
+            pushSample((short) (leftoverByte | (hi << 8)));
+            leftoverByte = -1;
         }
         while (pcm.remaining() >= 2) {
             int lo = pcm.get() & 0xFF;
             int hi = pcm.get() & 0xFF;
-            short sample = (short) (lo | (hi << 8));
-            energyAccumulator += (double) sample * sample;
-            sampleAccumulator++;
-            if (sampleAccumulator >= hopSamples * channels) {
-                finishHop();
-            }
+            pushSample((short) (lo | (hi << 8)));
+        }
+        if (leftoverByte < 0 && pcm.remaining() == 1) {
+            leftoverByte = pcm.get() & 0xFF;
+        }
+    }
+
+    private void pushSample(short sample) {
+        energyAccumulator += (double) sample * sample;
+        sampleAccumulator++;
+        if (sampleAccumulator >= hopSamples * channels) {
+            finishHop();
         }
     }
 
@@ -124,30 +162,33 @@ public final class TempoEstimator {
         float onset = Math.max(0.0f, logEnergy - previousLogEnergy);
         previousLogEnergy = logEnergy;
 
-        int index = writeIndex;
-        if (frameCount >= FRAMES_PER_SECOND) {
-            recentOnsetSum -= rawOnset[(index - FRAMES_PER_SECOND + HISTORY) % HISTORY];
+        boolean analyseNow;
+        boolean tracking;
+        synchronized (ringLock) {
+            int index = writeIndex;
+            if (frameCount >= FRAMES_PER_SECOND) {
+                recentOnsetSum -= rawOnset[(index - FRAMES_PER_SECOND + HISTORY) % HISTORY];
+            }
+            float localMean = recentOnsetSum / (float) Math.max(1, Math.min(frameCount, FRAMES_PER_SECOND));
+
+            rawOnset[index] = onset;
+            flux[index] = Math.max(0.0f, onset - 0.85f * localMean);
+            recentOnsetSum += onset;
+
+            writeIndex = (index + 1) % HISTORY;
+            frameCount++;
+
+            tracking = lockedBpm > 0.0;
+            analyseNow = frameCount >= MIN_FRAMES
+                    && ((!tracking && frameCount % ANALYSIS_INTERVAL == 0)
+                    || (tracking && trackChanges && frameCount % TRACK_INTERVAL == 0));
         }
-        float localMean = recentOnsetSum / (float) Math.max(1, Math.min(frameCount, FRAMES_PER_SECOND));
-
-        rawOnset[index] = onset;
-        flux[index] = Math.max(0.0f, onset - 0.85f * localMean);
-        recentOnsetSum += onset;
-
-        writeIndex = (index + 1) % HISTORY;
-        frameCount++;
 
         energyAccumulator = 0.0;
         sampleAccumulator = 0;
 
-        if (frameCount >= MIN_FRAMES) {
-            if (lockedBpm <= 0.0) {
-                if (frameCount % ANALYSIS_INTERVAL == 0) {
-                    analyse(false);
-                }
-            } else if (trackChanges && frameCount % TRACK_INTERVAL == 0) {
-                analyse(true);
-            }
+        if (analyseNow) {
+            analyse(tracking);
         }
     }
 
@@ -156,20 +197,22 @@ public final class TempoEstimator {
         if (length < (tracking ? TRACK_MIN_WINDOW : MIN_FRAMES)) {
             return;
         }
-        double[] series = new double[length];
-        for (int i = 0; i < length; i++) {
-            int source = (writeIndex - length + i + HISTORY * 2) % HISTORY;
-            series[i] = flux[source];
+        synchronized (ringLock) {
+            for (int i = 0; i < length; i++) {
+                int source = (writeIndex - length + i + HISTORY * 2) % HISTORY;
+                seriesBuffer[i] = flux[source];
+            }
         }
 
-        int lagMin = (int) Math.floor(FRAMES_PER_SECOND * 60.0 / maxBpm) + 1;
+        // lag 区间要能真正覆盖配置的 BPM 两端：200 BPM 的 lag 正好是 30 帧，
+        // 用 floor(...)+1 会把上界砍到 193 BPM，导致 200 只能被当成 100。
+        int lagMin = Math.max(2, (int) Math.floor(FRAMES_PER_SECOND * 60.0 / maxBpm));
         int lagMax = (int) Math.ceil(FRAMES_PER_SECOND * 60.0 / minBpm);
         lagMax = Math.min(lagMax, length / 2);
-        if (lagMax <= lagMin + 2) {
+        if (lagMax <= lagMin + 2 || lagMax + 1 >= scoreBuffer.length) {
             return;
         }
 
-        double[] scores = new double[lagMax + 2];
         double bestWeighted = -1.0;
         int bestLag = 0;
         for (int lag = lagMin; lag <= lagMax; lag++) {
@@ -178,14 +221,14 @@ public final class TempoEstimator {
             double energyB = 0.0;
             int count = length - lag;
             for (int i = 0; i < count; i++) {
-                double a = series[i];
-                double b = series[i + lag];
+                double a = seriesBuffer[i];
+                double b = seriesBuffer[i + lag];
                 numerator += a * b;
                 energyA += a * a;
                 energyB += b * b;
             }
             double correlation = numerator / Math.sqrt(energyA * energyB + 1e-12);
-            scores[lag] = correlation;
+            scoreBuffer[lag] = correlation;
 
             double bpm = FRAMES_PER_SECOND * 60.0 / lag;
             double prior = Math.exp(-0.5 * Math.pow(Math.log(bpm / PRIOR_CENTER) / PRIOR_SIGMA, 2));
@@ -201,9 +244,9 @@ public final class TempoEstimator {
 
         double refinedLag = bestLag;
         if (bestLag > lagMin && bestLag < lagMax) {
-            double left = scores[bestLag - 1];
-            double middle = scores[bestLag];
-            double right = scores[bestLag + 1];
+            double left = scoreBuffer[bestLag - 1];
+            double middle = scoreBuffer[bestLag];
+            double right = scoreBuffer[bestLag + 1];
             double denominator = left - 2.0 * middle + right;
             if (Math.abs(denominator) > 1e-9) {
                 double delta = 0.5 * (left - right) / denominator;
@@ -213,9 +256,20 @@ public final class TempoEstimator {
             }
         }
 
+        if (debug) {
+            int c = bestLag;
+            int h = (int) Math.round(refinedLag / 2.0);
+            System.out.printf("[tempo] tracking=%s frame=%d bestLag=%d refined=%.2f w=%.3f s(best)=%.3f s(half)=%.3f/%.3f/%.3f%n",
+                    tracking, frameCount, bestLag, refinedLag, bestWeighted,
+                    scoreBuffer[c],
+                    h - 1 >= lagMin ? scoreBuffer[h - 1] : -1.0,
+                    h >= lagMin && h <= lagMax ? scoreBuffer[h] : -1.0,
+                    h + 1 <= lagMax ? scoreBuffer[h + 1] : -1.0);
+        }
+
         // 双击混淆：均匀的节拍序列在两倍、四倍周期的 lag 上相关性一样高，光看加权峰值
-        // 容易把 160 BPM 锁成 80 甚至 40。只要「一半 lag」处也有足够的相关性，说明真正
-        // 的基本周期是它的一半，一直折半到不能再折为止。
+        // 容易把 160 BPM 锁成 80 甚至 40。只有当「一半 lag」处也有足够的相关性
+        // （≥ 当前峰的 HALF_PERIOD_RATIO），才说明真正的基本周期是它的一半。
         for (int guard = 0; guard < 3; guard++) {
             int currentLag = (int) Math.round(refinedLag);
             int halfLag = (int) Math.round(refinedLag / 2.0);
@@ -224,30 +278,27 @@ public final class TempoEstimator {
             }
             // 10 ms 的帧网格会把 37.5 这样的 lag 量化成 37/38 交替，单点比较会漏判，
             // 所以取半个 lag 附近三个点里最好的那个。
-            double halfScore = Math.max(scores[Math.max(lagMin, halfLag - 1)],
-                    Math.max(scores[halfLag], scores[Math.min(lagMax, halfLag + 1)]));
-            if (Math.max(0.3, halfScore) < 0.35 * scores[currentLag]) {
+            double halfScore = Math.max(scoreBuffer[Math.max(lagMin, halfLag - 1)],
+                    Math.max(scoreBuffer[halfLag], scoreBuffer[Math.min(lagMax, halfLag + 1)]));
+            if (halfScore < HALF_PERIOD_RATIO * scoreBuffer[currentLag]) {
                 break;
             }
             refinedLag = refinedLag / 2.0;
         }
         double bpm = FRAMES_PER_SECOND * 60.0 / refinedLag;
-        if (debug) {
-            int c = (int) Math.round(refinedLag);
-            int h = (int) Math.round(refinedLag / 2.0);
-            System.out.printf("[tempo] tracking=%s frame=%d bestLag=%d refined=%.2f bpm=%.1f w=%.3f s(best)=%.3f s(half)=%.3f/%.3f/%.3f%n",
-                    tracking, frameCount, bestLag, refinedLag, bpm, bestWeighted,
-                    c >= lagMin && c <= lagMax ? scores[c] : -1.0,
-                    h - 1 >= lagMin && h + 1 <= lagMax ? scores[h - 1] : -1.0,
-                    h >= lagMin && h <= lagMax ? scores[h] : -1.0,
-                    h - 1 >= lagMin && h + 1 <= lagMax ? scores[h + 1] : -1.0);
-        }
 
-        // 半拍/双拍是这类估计器最常见的错误，往 70–160 的常用区间拉一把。
-        if (bpm > 160.0 && bpm / 2.0 >= 70.0) {
-            bpm /= 2.0;
-        } else if (bpm < 70.0 && bpm * 2.0 <= 190.0) {
-            bpm *= 2.0;
+        // 半拍/双拍的另一半修正：不再用写死的 70–160，而是按配置区间判断，
+        // 只有当「快一倍/慢一倍」刚好落进允许区间时才采纳。
+        if (bpm < minBpm) {
+            double doubled = bpm * 2.0;
+            if (doubled <= maxBpm) {
+                bpm = doubled;
+            }
+        } else if (bpm > maxBpm) {
+            double halved = bpm / 2.0;
+            if (halved >= minBpm) {
+                bpm = halved;
+            }
         }
 
         // 一次爆点（电台里的一句人声、一声音效）经常算出荒谬的速度。区间外的值直接丢，
@@ -300,13 +351,14 @@ public final class TempoEstimator {
             return;
         }
 
+        // 候选值只在「换了候选」时更新；命中已有候选时保持原值，
+        // 否则这次赋值会把上面分支的判断结果直接抹掉。
         if (driftBpm > 0.0 && Math.abs(bpm - driftBpm) <= Math.max(2.5, driftBpm * 0.04)) {
             driftHits++;
         } else {
             driftBpm = bpm;
             driftHits = 1;
         }
-        driftBpm = bpm;
 
         boolean clearlyDifferent = Math.abs(bpm - current) > Math.max(4.0, current * 0.06);
         if (driftHits >= DRIFT_HITS_REQUIRED
@@ -326,42 +378,47 @@ public final class TempoEstimator {
      * 距离下一个「拍点」还有多少秒。用来给 cat_jam 的 Disc 填 offset，
      * 让猫的点头落在拍子上，而不是随便找个相位。
      */
-    public synchronized double secondsUntilNextBeat() {
+    public double secondsUntilNextBeat() {
         double bpm = lockedBpm;
-        if (bpm <= 0.0 || frameCount <= 0) {
+        if (bpm <= 0.0) {
             return 0.0;
         }
-        double period = FRAMES_PER_SECOND * 60.0 / bpm;
-        int length = Math.min(frameCount, FRAMES_PER_SECOND * 4);
-        int phases = (int) Math.ceil(period);
-        if (phases <= 0) {
-            return 0.0;
-        }
-
-        double bestPhase = 0.0;
-        double bestValue = -1.0;
-        for (int phase = 0; phase < phases; phase++) {
-            double sum = 0.0;
-            int count = 0;
-            for (double back = phase; back < length; back += period) {
-                int index = (writeIndex - 1 - (int) Math.round(back) + HISTORY * 2) % HISTORY;
-                sum += flux[index];
-                count++;
+        synchronized (ringLock) {
+            if (frameCount <= 0) {
+                return 0.0;
             }
-            if (count > 0) {
-                double average = sum / count;
-                if (average > bestValue) {
-                    bestValue = average;
-                    bestPhase = phase;
+            double period = FRAMES_PER_SECOND * 60.0 / bpm;
+            int length = Math.min(frameCount, FRAMES_PER_SECOND * 4);
+            int phases = (int) Math.ceil(period);
+            if (phases <= 0) {
+                return 0.0;
+            }
+
+            double bestPhase = 0.0;
+            double bestValue = -1.0;
+            for (int phase = 0; phase < phases; phase++) {
+                double sum = 0.0;
+                int count = 0;
+                for (double back = phase; back < length; back += period) {
+                    int index = (writeIndex - 1 - (int) Math.round(back) + HISTORY * 2) % HISTORY;
+                    sum += flux[index];
+                    count++;
+                }
+                if (count > 0) {
+                    double average = sum / count;
+                    if (average > bestValue) {
+                        bestValue = average;
+                        bestPhase = phase;
+                    }
                 }
             }
-        }
 
-        double remaining = period - (bestPhase % period);
-        if (remaining <= 0.0) {
-            remaining = period;
+            double remaining = period - (bestPhase % period);
+            if (remaining <= 0.0) {
+                remaining = period;
+            }
+            return remaining / FRAMES_PER_SECOND;
         }
-        return remaining / FRAMES_PER_SECOND;
     }
 
     public boolean hasAudio() {

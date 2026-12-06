@@ -36,6 +36,9 @@ public final class SoundAnchor {
     public static SoundAnchor of(SoundInstance sound) {
         Accessor accessor = ACCESSORS.computeIfAbsent(sound.getClass(), Accessor::scan);
 
+        // 实体优先：便携式播放器、女仆背包这类声音是「跟着谁走」的，
+        // 它们身上往往同时挂着玩家/女仆和某个方块坐标，方块坐标只是发声原点，
+        // 跟着人走才是玩家看到的效果。只有拿不到活着的实体时才退回方块。
         Entity entity = accessor.readEntity(sound);
         if (entity != null && entity.isAlive()) {
             return new SoundAnchor(null, entity.getId());
@@ -64,27 +67,55 @@ public final class SoundAnchor {
      * 反射结果按类缓存。没有任何锚点字段的类也会缓存成空 Accessor，避免每次 play 都重扫。
      */
     private record Accessor(Field blockPosField, Field entityField) {
+        /** 字段名里出现这些词，更可能真的是「播放位置」而不是同名字段里的装饰性数据。 */
+        private static final String[] BLOCK_HINTS = {"pos", "position", "block", "origin"};
+        private static final String[] ENTITY_HINTS = {"player", "maid", "owner", "entity", "entityid"};
+
         static Accessor scan(Class<?> type) {
-            Field blockPosField = null;
-            Field entityField = null;
+            Field bestBlock = null;
+            int bestBlockScore = -1;
+            Field bestEntity = null;
+            int bestEntityScore = -1;
 
             for (Class<?> current = type; current != null && current != Object.class; current = current.getSuperclass()) {
                 for (Field field : current.getDeclaredFields()) {
                     if (Modifier.isStatic(field.getModifiers()) || field.isSynthetic()) {
                         continue;
                     }
-                    if (blockPosField == null && field.getType() == BlockPos.class) {
-                        blockPosField = accessible(field);
-                    } else if (entityField == null && Entity.class.isAssignableFrom(field.getType())) {
-                        entityField = accessible(field);
+                    if (field.getType() == BlockPos.class) {
+                        int score = score(field, BLOCK_HINTS);
+                        if (score > bestBlockScore) {
+                            Field accessible = accessible(field);
+                            if (accessible != null) {
+                                bestBlock = accessible;
+                                bestBlockScore = score;
+                            }
+                        }
+                    } else if (Entity.class.isAssignableFrom(field.getType())) {
+                        int score = score(field, ENTITY_HINTS);
+                        if (score > bestEntityScore) {
+                            Field accessible = accessible(field);
+                            if (accessible != null) {
+                                bestEntity = accessible;
+                                bestEntityScore = score;
+                            }
+                        }
                     }
-                }
-                if (blockPosField != null && entityField != null) {
-                    break;
                 }
             }
 
-            return new Accessor(blockPosField, entityField);
+            return new Accessor(bestBlock, bestEntity);
+        }
+
+        /** 名字命中提示词得 2 分，否则 0 分；同名同类型的多个字段里挑命中词最多的那个。 */
+        private static int score(Field field, String[] hints) {
+            String name = field.getName().toLowerCase(java.util.Locale.ROOT);
+            for (String hint : hints) {
+                if (name.contains(hint)) {
+                    return 2;
+                }
+            }
+            return 0;
         }
 
         private static Field accessible(Field field) {

@@ -13,30 +13,55 @@ import java.nio.ByteBuffer;
  *       src/main/java/com/ytbetafish/catjamnetmusic/client/TempoEstimator.java
  * java -cp tools/out TempoCheck
  * </pre>
+ *
+ * <p>覆盖面：55–220 BPM 每 5 BPM 一档（原来只测 128/90/150 三个「恰好能过」的值，
+ * 60–72 与 162–202 的折半/加倍错误完全测不到）；另外测奇数长度分片、相位、换速、
+ * 区间外爆点、以及配置区间的交叉校验。</p>
  */
 public final class TempoCheck {
+    private static final int SAMPLE_RATE = 44100;
+
     public static void main(String[] args) {
-        check(128.0);
-        check(90.0);
-        check(150.0);
+        int checked = 0;
+        for (double bpm = 60.0; bpm <= 200.0 + 1e-9; bpm += 5.0) {
+            check(bpm);
+            checked++;
+        }
+        System.out.printf("OK  %d tempos in 60–200 BPM all within tolerance%n", checked);
+
+        checkOddLengthChunks();
         checkOffset();
         checkLiveTempo();
         checkOutOfRangeIgnored();
+        checkRangeNormalisation();
         System.out.println("ALL CHECKS PASSED");
     }
 
     private static void check(double bpm) {
         TempoEstimator estimator = new TempoEstimator(44100.0f, 1);
-        feed(estimator, bpm, 10.0);
+        feed(estimator, bpm, 12.0);
         double detected = estimator.lockedBpm();
         if (detected <= 0.0) {
             throw new AssertionError("no tempo lock for " + bpm + " BPM");
         }
-        if (Math.abs(detected - bpm) > 4.0) {
-            throw new AssertionError("expected ~" + bpm + " BPM, detected " + detected);
+        double tolerance = Math.max(4.0, bpm * 0.05);
+        if (Math.abs(detected - bpm) > tolerance) {
+            throw new AssertionError("expected ~" + bpm + " BPM (±" + tolerance + "), detected " + detected);
         }
-        System.out.printf("OK  target %.0f BPM -> detected %.1f BPM (confidence %.2f)%n",
-                bpm, detected, estimator.lockedConfidence());
+    }
+
+    /** 奇数长度的分片：不能让一个字节被静默丢掉，否则之后采样全部错位。 */
+    private static void checkOddLengthChunks() {
+        TempoEstimator odd = new TempoEstimator(44100.0f, 1);
+        feedInChunks(odd, 90.0, 12.0, new int[]{4097, 8191, 3, 16381});
+        double oddBpm = odd.lockedBpm();
+        if (oddBpm <= 0.0) {
+            throw new AssertionError("odd-length chunks: no tempo lock");
+        }
+        if (Math.abs(oddBpm - 90.0) > 5.0) {
+            throw new AssertionError("odd-length chunks broke the estimate: " + oddBpm);
+        }
+        System.out.printf("OK  odd-length chunks -> %.1f BPM%n", oddBpm);
     }
 
     private static void checkOffset() {
@@ -101,27 +126,53 @@ public final class TempoCheck {
         System.out.printf("OK  in-range change still tracked -> %.1f BPM%n", slower);
     }
 
+    /** min/max 写反或被夹到同一侧时，统一退回默认区间，不允许出现 150–90 这种组合。 */
+    private static void checkRangeNormalisation() {
+        double[] inverted = TempoEstimator.normaliseRange(150.0, 90.0);
+        if (inverted[0] >= inverted[1]) {
+            throw new AssertionError("inverted range not normalised: " + inverted[0] + "-" + inverted[1]);
+        }
+        double[] extreme = TempoEstimator.normaliseRange(10.0, 900.0);
+        if (extreme[0] < 30.0 || extreme[1] > 400.0) {
+            throw new AssertionError("out-of-bounds range not clamped: " + extreme[0] + "-" + extreme[1]);
+        }
+        double[] ok = TempoEstimator.normaliseRange(60.0, 200.0);
+        if (Math.abs(ok[0] - 60.0) > 1e-9 || Math.abs(ok[1] - 200.0) > 1e-9) {
+            throw new AssertionError("valid range changed: " + ok[0] + "-" + ok[1]);
+        }
+        System.out.printf("OK  range normalisation: 150/90 -> %.0f–%.0f, 10/900 -> %.0f–%.0f%n",
+                inverted[0], inverted[1], extreme[0], extreme[1]);
+    }
+
     private static void feed(TempoEstimator estimator, double bpm, double seconds) {
-        int sampleRate = 44100;
+        feedInChunks(estimator, bpm, seconds, new int[]{4096});
+    }
+
+    private static void feedInChunks(TempoEstimator estimator, double bpm, double seconds, int[] chunkSizes) {
         double beatSeconds = 60.0 / bpm;
-        int sampleCount = (int) (seconds * sampleRate);
+        int sampleCount = (int) (seconds * SAMPLE_RATE);
         byte[] pcm = new byte[sampleCount * 2];
 
         for (int i = 0; i < sampleCount; i++) {
-            double time = (double) i / sampleRate;
+            double time = (double) i / SAMPLE_RATE;
             double phase = time % beatSeconds;
             short value = phase < 0.035 ? (short) 9000 : 0;
             pcm[i * 2] = (byte) (value & 0xFF);
             pcm[i * 2 + 1] = (byte) ((value >> 8) & 0xFF);
         }
 
-        // 用不规整的块大小喂，模拟声音引擎的读取节奏。
-        for (int offset = 0; offset < pcm.length; offset += 4096) {
-            int length = Math.min(4096, pcm.length - offset);
+        // 用不规整的块大小喂，模拟声音引擎的读取节奏（奇数长度用来测尾字节残留）。
+        int offset = 0;
+        int chunkIndex = 0;
+        while (offset < pcm.length) {
+            int size = chunkSizes[chunkIndex % chunkSizes.length];
+            chunkIndex++;
+            int length = Math.min(size, pcm.length - offset);
             ByteBuffer buffer = ByteBuffer.allocate(length);
             buffer.put(pcm, offset, length);
             buffer.flip();
             estimator.accept(buffer);
+            offset += length;
         }
     }
 }

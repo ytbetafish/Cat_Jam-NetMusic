@@ -1,5 +1,6 @@
 package com.ytbetafish.catjamnetmusic;
 
+import com.ytbetafish.catjamnetmusic.client.TempoEstimator;
 import net.neoforged.neoforge.common.ModConfigSpec;
 
 /**
@@ -100,27 +101,41 @@ public final class Config {
     }
 
     public static int fallbackBpm() {
+        int value;
         try {
-            return FALLBACK_BPM.get();
+            value = FALLBACK_BPM.get();
         } catch (IllegalStateException e) {
-            return 100;
+            value = 100;
         }
+        double[] range = bpmRange();
+        return (int) Math.round(Math.max(range[0], Math.min(range[1], value)));
+    }
+
+    /**
+     * 允许相信的节拍区间。min/max 是各自独立定义的，玩家可能写出
+     * {@code min_bpm=150, max_bpm=90} 这种自相矛盾的组合；这里统一做一次交叉校验，
+     * 分析器（{@code TempoEstimator}）和登记逻辑（{@code SoundWatcher}）都读这一份结果，
+     * 保证两边夹出来的区间是同一个。
+     */
+    public static double[] bpmRange() {
+        int rawMin;
+        int rawMax;
+        try {
+            rawMin = MIN_BPM.get();
+            rawMax = MAX_BPM.get();
+        } catch (IllegalStateException e) {
+            rawMin = 60;
+            rawMax = 200;
+        }
+        return TempoEstimator.normaliseRange(rawMin, rawMax);
     }
 
     public static int minBpm() {
-        try {
-            return MIN_BPM.get();
-        } catch (IllegalStateException e) {
-            return 60;
-        }
+        return (int) Math.round(bpmRange()[0]);
     }
 
     public static int maxBpm() {
-        try {
-            return MAX_BPM.get();
-        } catch (IllegalStateException e) {
-            return 200;
-        }
+        return (int) Math.round(bpmRange()[1]);
     }
 
     public static String nodPattern() {

@@ -118,6 +118,11 @@ public final class SoundWatcher {
             tracked.removeSource();
         }
         if (tracked.registeredBpm > 0.0) {
+            // 只留最近一批锚点的种子值：长时间游戏里坐标/实体 id 会一直累积，
+            // 不清的话这张表只会越长越大。
+            if (LAST_BPM.size() > 256) {
+                LAST_BPM.clear();
+            }
             LAST_BPM.put(keyOf(tracked.anchor), tracked.registeredBpm);
         }
         TRACKED.remove(tracked);
@@ -138,6 +143,9 @@ public final class SoundWatcher {
             tracked.removeSource();
         }
         TRACKED.clear();
+        // 离开世界时把「上一个世界同一锚点用过的 BPM」一起清掉，
+        // 否则新存档里同坐标的方块会拿旧世界的速度当种子。
+        LAST_BPM.clear();
     }
 
     private static Tracked find(SoundInstance sound) {
@@ -202,11 +210,14 @@ public final class SoundWatcher {
                 bpm = 100.0;
             }
             // 兜底：不管是上次残留的 BPM 还是 fallback，都不许越过配置的区间。
-            double low = Config.minBpm();
-            double high = Config.maxBpm();
-            bpm = Math.max(low, Math.min(high, bpm));
+            // 区间整理和分析器共用同一套规则（normaliseRange），避免两边夹法不一致。
+            double[] range = TempoEstimator.normaliseRange(Config.minBpm(), Config.maxBpm());
+            bpm = Math.max(range[0], Math.min(range[1], bpm));
 
-            if (!this.registered || Math.abs(bpm - this.registeredBpm) >= 1.0) {
+            // 重登记要带滞回：估计值抖动 1 BPM 就重建音乐源会让猫的动作一顿一顿。
+            // 只有偏离超过 max(2 BPM, 3%)，或者还没登记过，才真正重建。
+            double tolerance = Math.max(2.0, this.registeredBpm * 0.03);
+            if (!this.registered || Math.abs(bpm - this.registeredBpm) >= tolerance) {
                 double offset = detected > 0.0 ? tempo.secondsUntilNextBeat() : 0.0;
                 this.addSource(DiscFactory.create(this.kind.discId(), bpm, offset), bpm, detected > 0.0);
                 this.registered = true;
